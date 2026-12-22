@@ -1,0 +1,49 @@
+name: Daily Investment Briefing & Public Chart Site
+
+on:
+  schedule:
+    # 00:25 UTC = 08:25 Asia/Shanghai 每天准点云端运行（Mac关机也能照常执行）
+    - cron: '25 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  refresh-publish-and-email:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Refresh 350+ Watchlist & Build Public Chart HTML
+        run: python3 scripts/refresh_and_build.py
+
+      - name: Commit and Push Updated Public Chart Site (docs/)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/ data/watchlist_latest.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: daily 350+ watchlist charts refresh ($(date -u +%Y-%m-%d))"
+            git push
+          else
+            echo "No changes to commit."
+          fi
+
+      - name: Generate and Send Daily Briefing Email
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASS: ${{ secrets.SMTP_PASS }}
+          RECIPIENTS: ${{ secrets.RECIPIENTS }}
+          PUBLIC_SITE_URL: https://yicheng3-prog.github.io/daily-briefing/chart_report.html
+        run: python3 scripts/cloud_daily_briefing.py
