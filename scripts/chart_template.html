@@ -3,268 +3,106 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>价值+看图评分与K线柱状图诊断系统</title>
+<title>0基础分 · 价值+EV/EBIT+股东回报+逃顶看图诊断系统</title>
 <style>
-  :root {
-    --bg: #f1f5f9;
-    --card: #ffffff;
-    --border: #e2e8f0;
-    --text: #0f172a;
-    --muted: #64748b;
-    --blue: #2563eb;
-    --navy: #0f172a;
-    --pos: #dc2626;
-    --neg: #16a34a;
-    --amber: #d97706;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Arial, sans-serif;
-    line-height: 1.5;
-  }
-  .topbar {
-    background: var(--navy);
-    color: #fff;
-    padding: 14px 20px;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    position: sticky;
-    top: 0;
-    z-index: 30;
-    box-shadow: 0 2px 10px rgba(15,23,42,.2);
-  }
-  .topbar h1 { margin: 0; font-size: 17px; font-weight: 700; }
-  .topbar .meta { font-size: 12px; color: #94a3b8; }
-  .topbar-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .btn {
-    border: 1px solid #334155;
-    background: #1e293b;
-    color: #f8fafc;
-    border-radius: 7px;
-    padding: 6px 11px;
-    font-size: 12.5px;
-    cursor: pointer;
-  }
-  .btn:hover { background: #334155; }
-  .btn-primary { background: #2563eb; border-color: #2563eb; }
-  .btn-primary:hover { background: #1d4ed8; }
-
-  .layout {
-    display: grid;
-    grid-template-columns: 320px 1fr;
-    gap: 14px;
-    padding: 14px 16px 28px 16px;
-    max-width: 1520px;
-    margin: 0 auto;
-  }
-  @media (max-width: 980px) {
-    .layout { grid-template-columns: 1fr; }
-    .sidebar { max-height: 360px !important; position: static !important; }
-  }
-
-  .card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 14px 16px;
-    box-shadow: 0 1px 3px rgba(15,23,42,.04);
-  }
-  .sidebar {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    position: sticky;
-    top: 68px;
-    max-height: calc(100vh - 84px);
-    overflow: hidden;
-  }
-  .search-box {
-    width: 100%;
-    padding: 8px 10px;
-    border: 1px solid #cbd5e1;
-    border-radius: 7px;
-    font-size: 13px;
-  }
-  .pills { display: flex; flex-wrap: wrap; gap: 5px; }
-  .pill {
-    font-size: 11.5px;
-    padding: 3px 8px;
-    border-radius: 999px;
-    border: 1px solid #cbd5e1;
-    background: #f8fafc;
-    color: #334155;
-    cursor: pointer;
-  }
-  .pill.active { background: #0f172a; color: #fff; border-color: #0f172a; }
-  .sort-row { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); }
-  .sort-row select { flex: 1; padding: 5px 6px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12px; }
-  .stock-list { overflow-y: auto; flex: 1; border-top: 1px solid var(--border); margin: 0 -16px; padding: 0; }
-  .stock-item {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 9px 14px;
-    border-bottom: 1px solid #f1f5f9;
-    cursor: pointer;
-    transition: background .12s;
-  }
-  .stock-item:hover { background: #f8fafc; }
-  .stock-item.active { background: #eff6ff; border-left: 3px solid var(--blue); padding-left: 11px; }
-  .si-left { min-width: 0; }
-  .si-title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 185px; }
-  .si-sub { font-size: 11px; color: var(--muted); }
-  .si-right { text-align: right; flex-shrink: 0; }
-  .score-badge {
-    display: inline-block;
-    font-size: 11.5px;
-    font-weight: 700;
-    padding: 2px 7px;
-    border-radius: 999px;
-    margin-bottom: 2px;
-  }
-  .sb-high { background: #dcfce7; color: #166534; }
-  .sb-mid { background: #e0f2fe; color: #075985; }
-  .sb-low { background: #fee2e2; color: #991b1b; }
-
-  .main-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-
-  .stock-head {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 12px;
-  }
-  .sh-title { font-size: 21px; font-weight: 700; margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .tag { font-size: 11.5px; padding: 2px 8px; border-radius: 6px; font-weight: 600; }
-  .tag-mkt { background: #f1f5f9; color: #334155; }
-  .tag-buy { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
-  .tag-sell { background: #ffedd5; color: #9a3412; border: 1px solid #fdba74; }
-  .tag-avoid { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; }
-  .tag-neu { background: #e2e8f0; color: #334155; }
-  .sh-price { font-size: 24px; font-weight: 800; }
-  .sh-score-box {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    background: #f8fafc;
-    border: 1px solid var(--border);
-    padding: 8px 14px;
-    border-radius: 10px;
-  }
-  .score-big { font-size: 30px; font-weight: 800; line-height: 1; }
-
-  .kpi-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-    gap: 8px;
-    margin-top: 12px;
-  }
-  .kpi {
-    background: #f8fafc;
-    border: 1px solid #e2e8f0;
-    border-radius: 8px;
-    padding: 8px 10px;
-  }
-  .kpi .k { font-size: 11px; color: var(--muted); }
-  .kpi .v { font-size: 14.5px; font-weight: 700; margin-top: 2px; }
-
-  .chart-toolbar {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 8px;
-  }
-  .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 11.5px; color: #475569; align-items: center; }
-  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
-  .canvas-wrap { position: relative; width: 100%; height: 430px; }
-  canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
-  .tooltip {
-    position: absolute;
-    pointer-events: none;
-    background: rgba(15,23,42,0.93);
-    color: #f8fafc;
-    padding: 8px 10px;
-    border-radius: 7px;
-    font-size: 11.5px;
-    line-height: 1.55;
-    display: none;
-    z-index: 15;
-    min-width: 175px;
-    box-shadow: 0 4px 14px rgba(0,0,0,.25);
-  }
-
-  .two-col { display: grid; grid-template-columns: 1fr 1.25fr; gap: 14px; }
-  @media (max-width: 860px) { .two-col { grid-template-columns: 1fr; } }
-
-  .bar-row { margin-bottom: 12px; }
-  .bar-label { display: flex; justify-content: space-between; font-size: 12.8px; font-weight: 600; margin-bottom: 4px; }
-  .bar-track { height: 14px; background: #e2e8f0; border-radius: 7px; overflow: hidden; }
-  .bar-fill { height: 100%; border-radius: 7px; transition: width .25s ease; }
-
-  .reason-list { list-style: none; margin: 0; padding: 0; font-size: 12.6px; }
-  .reason-list li {
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 6px 8px;
-    border-bottom: 1px dashed #e2e8f0;
-  }
-  .reason-list li:last-child { border-bottom: none; }
-  .delta { font-weight: 700; font-size: 12px; white-space: nowrap; padding: 1px 6px; border-radius: 5px; }
-  .d-pos { background: #dcfce7; color: #166534; }
-  .d-neg { background: #fee2e2; color: #991b1b; }
-  .d-base { background: #f1f5f9; color: #475569; }
-  .d-neu { background: #f8fafc; color: #94a3b8; }
-
-  .advice-box {
-    margin-top: 12px;
-    padding: 11px 13px;
-    border-radius: 8px;
-    font-size: 12.8px;
-    line-height: 1.65;
-    border-left: 4px solid #2563eb;
-    background: #eff6ff;
-    color: #1e3a8a;
-  }
-  .advice-box.warn { border-left-color: #ea580c; background: #fff7ed; color: #9a3412; }
-  .advice-box.good { border-left-color: #16a34a; background: #f0fdf4; color: #166534; }
-
-  .rules-table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
-  .rules-table th, .rules-table td { border: 1px solid #e2e8f0; padding: 7px 9px; text-align: left; vertical-align: top; }
-  .rules-table th { background: #f8fafc; color: #0f172a; }
+  :root { --bg:#f1f5f9; --card:#ffffff; --border:#e2e8f0; --text:#0f172a; --muted:#64748b; --blue:#2563eb; --navy:#0f172a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",Arial,sans-serif; line-height:1.5; }
+  .topbar { background:var(--navy); color:#fff; padding:13px 18px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; position:sticky; top:0; z-index:30; box-shadow:0 2px 10px rgba(15,23,42,.2); }
+  .topbar h1 { margin:0; font-size:16.5px; font-weight:700; }
+  .topbar .meta { font-size:11.8px; color:#94a3b8; }
+  .topbar-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .btn { border:1px solid #334155; background:#1e293b; color:#f8fafc; border-radius:7px; padding:6px 11px; font-size:12.3px; cursor:pointer; }
+  .btn:hover { background:#334155; }
+  .btn-primary { background:#2563eb; border-color:#2563eb; }
+  .btn-primary:hover { background:#1d4ed8; }
+  .layout { display:grid; grid-template-columns:330px 1fr; gap:14px; padding:14px 16px 28px 16px; max-width:1540px; margin:0 auto; }
+  @media (max-width:980px) { .layout { grid-template-columns:1fr; } .sidebar { max-height:360px !important; position:static !important; } }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px 16px; box-shadow:0 1px 3px rgba(15,23,42,.04); }
+  .sidebar { display:flex; flex-direction:column; gap:9px; position:sticky; top:66px; max-height:calc(100vh - 82px); overflow:hidden; }
+  .search-box { width:100%; padding:8px 10px; border:1px solid #cbd5e1; border-radius:7px; font-size:13px; }
+  .pills { display:flex; flex-wrap:wrap; gap:5px; }
+  .pill { font-size:11.3px; padding:3px 8px; border-radius:999px; border:1px solid #cbd5e1; background:#f8fafc; color:#334155; cursor:pointer; }
+  .pill.active { background:#0f172a; color:#fff; border-color:#0f172a; }
+  .sort-row { display:flex; gap:6px; align-items:center; font-size:12px; color:var(--muted); }
+  .sort-row select { flex:1; padding:5px 6px; border:1px solid #cbd5e1; border-radius:6px; font-size:12px; }
+  .stock-list { overflow-y:auto; flex:1; border-top:1px solid var(--border); margin:0 -16px; padding:0; }
+  .stock-item { display:flex; justify-content:space-between; align-items:center; padding:8px 14px; border-bottom:1px solid #f1f5f9; cursor:pointer; }
+  .stock-item:hover { background:#f8fafc; }
+  .stock-item.active { background:#eff6ff; border-left:3px solid var(--blue); padding-left:11px; }
+  .si-title { font-size:13px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:190px; }
+  .si-sub { font-size:11px; color:var(--muted); }
+  .si-right { text-align:right; flex-shrink:0; }
+  .score-badge { display:inline-block; font-size:11.5px; font-weight:700; padding:2px 7px; border-radius:999px; margin-bottom:2px; }
+  .sb-high { background:#dcfce7; color:#166534; }
+  .sb-mid { background:#e0f2fe; color:#075985; }
+  .sb-neg { background:#fee2e2; color:#991b1b; }
+  .main-col { display:flex; flex-direction:column; gap:14px; min-width:0; }
+  .stock-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; gap:12px; }
+  .sh-title { font-size:20px; font-weight:700; margin:0; display:flex; align-items:center; gap:7px; flex-wrap:wrap; }
+  .tag { font-size:11.3px; padding:2px 8px; border-radius:6px; font-weight:600; display:inline-block; }
+  .tag-mkt { background:#f1f5f9; color:#334155; }
+  .tag-buy { background:#dcfce7; color:#166534; border:1px solid #86efac; }
+  .tag-sell { background:#ffedd5; color:#9a3412; border:1px solid #fdba74; }
+  .tag-danger { background:#fee2e2; color:#991b1b; border:1px solid #fca5a5; }
+  .tag-neu { background:#e2e8f0; color:#334155; }
+  .sh-price { font-size:23px; font-weight:800; }
+  .sh-score-box { display:flex; align-items:center; gap:12px; background:#f8fafc; border:1px solid var(--border); padding:8px 14px; border-radius:10px; }
+  .score-big { font-size:30px; font-weight:800; line-height:1; }
+  .exit-banner { margin-top:10px; padding:10px 12px; background:#fef2f2; border:1px solid #fecaca; border-left:4px solid #dc2626; border-radius:8px; color:#991b1b; font-size:12.6px; display:none; }
+  .kpi-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(132px, 1fr)); gap:8px; margin-top:12px; }
+  .kpi { background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:7px 9px; }
+  .kpi .k { font-size:11px; color:var(--muted); }
+  .kpi .v { font-size:13.8px; font-weight:700; margin-top:2px; }
+  .kpi .sub { font-size:10.8px; color:#475569; }
+  .chart-toolbar { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; }
+  .legend { display:flex; flex-wrap:wrap; gap:11px; font-size:11.4px; color:#475569; align-items:center; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:2px; margin-right:4px; vertical-align:middle; }
+  .canvas-wrap { position:relative; width:100%; height:440px; }
+  canvas { width:100%; height:100%; display:block; cursor:crosshair; }
+  .tooltip { position:absolute; pointer-events:none; background:rgba(15,23,42,0.94); color:#f8fafc; padding:8px 10px; border-radius:7px; font-size:11.5px; line-height:1.55; display:none; z-index:15; min-width:185px; }
+  .two-col { display:grid; grid-template-columns:1fr 1.3fr; gap:14px; }
+  @media (max-width:860px) { .two-col { grid-template-columns:1fr; } }
+  .bar-row { margin-bottom:11px; }
+  .bar-label { display:flex; justify-content:space-between; font-size:12.5px; font-weight:600; margin-bottom:4px; }
+  .bar-track { height:13px; background:#e2e8f0; border-radius:7px; overflow:hidden; }
+  .bar-fill { height:100%; border-radius:7px; transition:width .25s ease; }
+  .reason-list { list-style:none; margin:0; padding:0; font-size:12.4px; }
+  .reason-list li { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; padding:6px 8px; border-bottom:1px dashed #e2e8f0; }
+  .reason-list li:last-child { border-bottom:none; }
+  .delta { font-weight:700; font-size:12px; white-space:nowrap; padding:1px 6px; border-radius:5px; }
+  .d-pos { background:#dcfce7; color:#166534; }
+  .d-neg { background:#fee2e2; color:#991b1b; }
+  .d-neu { background:#f8fafc; color:#94a3b8; }
+  .advice-box { margin-top:12px; padding:11px 13px; border-radius:8px; font-size:12.6px; line-height:1.65; border-left:4px solid #2563eb; background:#eff6ff; color:#1e3a8a; }
+  .advice-box.danger { border-left-color:#dc2626; background:#fef2f2; color:#991b1b; }
+  .advice-box.good { border-left-color:#16a34a; background:#f0fdf4; color:#166534; }
+  .rules-table { width:100%; border-collapse:collapse; font-size:12.3px; margin-top:8px; }
+  .rules-table th, .rules-table td { border:1px solid #e2e8f0; padding:7px 9px; text-align:left; vertical-align:top; }
+  .rules-table th { background:#f8fafc; color:#0f172a; }
 </style>
 </head>
 <body>
 <div class="topbar">
   <div>
-    <h1>📊 300+ 全自选股 · 价值 + 看图评分与K线柱状图诊断</h1>
+    <h1>📊 350+ 自选股 · 0基础分（EV/EBIT + 历史估值分位 + 股东回报率 + 逃顶图形）</h1>
     <div class="meta" id="metaInfo">加载中...</div>
   </div>
   <div class="topbar-actions">
     <button class="btn" id="colorToggleBtn" onclick="toggleColorScheme()">配色：红涨绿跌 (A/港)</button>
-    <button class="btn btn-primary" onclick="document.getElementById('rulesSection').scrollIntoView({behavior:'smooth'})">📖 查看评分与看图规则说明</button>
+    <button class="btn btn-primary" onclick="document.getElementById('rulesSection').scrollIntoView({behavior:'smooth'})">📖 查看 0 基础分与逃顶规则说明</button>
   </div>
 </div>
 
 <div class="layout">
-  <!-- Left Sidebar -->
   <div class="card sidebar">
-    <input type="text" id="searchInput" class="search-box" placeholder="搜索代码 / 名称 / 行业（如 TIGR、智谱、02513）..." oninput="renderList()">
+    <input type="text" id="searchInput" class="search-box" placeholder="搜索代码 / 名称 / 行业..." oninput="renderList()">
     <div class="pills" id="filterPills">
       <span class="pill active" data-f="all" onclick="setFilter('all', this)">全部</span>
       <span class="pill" data-f="buy" onclick="setFilter('buy', this)">🎯 买点关注</span>
-      <span class="pill" data-f="sell" onclick="setFilter('sell', this)">⚠️ 高位警惕</span>
-      <span class="pill" data-f="surge" onclick="setFilter('surge', this)">🔥 放量异动</span>
+      <span class="pill" data-f="exit" onclick="setFilter('exit', this)">🚨 高位逃顶/跑路</span>
+      <span class="pill" data-f="sh" onclick="setFilter('sh', this)">💰 高股东回报</span>
+      <span class="pill" data-f="surge" onclick="setFilter('surge', this)">🔥 放量</span>
       <span class="pill" data-f="美股" onclick="setFilter('美股', this)">美股</span>
       <span class="pill" data-f="港股" onclick="setFilter('港股', this)">港股</span>
       <span class="pill" data-f="A股" onclick="setFilter('A股', this)">A股</span>
@@ -274,52 +112,50 @@
     <div class="sort-row">
       <span>排序：</span>
       <select id="sortSelect" onchange="renderList()">
-        <option value="score_desc">综合评分（高 → 低）</option>
-        <option value="score_asc">综合评分（低 → 高）</option>
+        <option value="score_desc">净评分（高 → 低）</option>
+        <option value="score_asc">净评分（低/负分 → 高）</option>
+        <option value="sh_desc">股东回报率（高 → 低）</option>
+        <option value="eb_asc">EV/EBIT 历史分位（最低优先）</option>
         <option value="chg_desc">今日涨幅（高 → 低）</option>
         <option value="chg_asc">今日跌幅（深 → 浅）</option>
-        <option value="ud_desc">20日大资金吸筹比（高 → 低）</option>
-        <option value="vr_desc">今日量比（高 → 低）</option>
-        <option value="pos_asc">52周低位优先（低 → 高）</option>
+        <option value="ud_desc">20日涨跌量比（高 → 低）</option>
       </select>
     </div>
     <div class="stock-list" id="stockList"></div>
   </div>
 
-  <!-- Right Main Workspace -->
   <div class="main-col">
-    <!-- Stock Header & KPIs -->
-    <div class="card" id="detailCard">
+    <div class="card">
       <div class="stock-head">
         <div>
           <h2 class="sh-title" id="shTitle">—</h2>
-          <div style="margin-top:6px;display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;">
+          <div style="margin-top:5px;display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;">
             <span class="sh-price" id="shPrice">—</span>
-            <span id="shChanges" style="font-size:13.5px;font-weight:600;"></span>
+            <span id="shChanges" style="font-size:13.3px;font-weight:600;"></span>
           </div>
-          <div id="shSub" style="font-size:12px;color:#64748b;margin-top:4px;"></div>
+          <div id="shSub" style="font-size:11.8px;color:#64748b;margin-top:3px;"></div>
         </div>
         <div class="sh-score-box">
           <div style="text-align:right;">
-            <div style="font-size:11.5px;color:#64748b;">价值+看图综合评分</div>
+            <div style="font-size:11.3px;color:#64748b;">净评分（0 起步，无基础分）</div>
             <div id="shSignalTag" style="margin-top:4px;"></div>
           </div>
           <div class="score-big" id="shScore">—</div>
         </div>
       </div>
+      <div class="exit-banner" id="exitBanner"></div>
       <div class="kpi-grid" id="kpiGrid"></div>
     </div>
 
-    <!-- Candlestick + Volume Bar Chart -->
     <div class="card">
       <div class="chart-toolbar">
         <div>
-          <strong style="font-size:14.5px;">📈 日 K 线蜡烛图 + 均线 + 成交量红绿柱状图</strong>
-          <span style="font-size:11.5px;color:#64748b;margin-left:8px;">（鼠标悬停可看每日精确开高低收、量比与均线）</span>
+          <strong style="font-size:14.5px;">📈 日 K 线蜡烛图 + 均线 + 颈线/破位参考线 + 成交量红绿柱状图</strong>
+          <span style="font-size:11.4px;color:#64748b;margin-left:6px;">（悬停查看每日开高低收、量比与均线）</span>
         </div>
         <div style="display:flex;gap:6px;">
-          <button class="pill" id="range60" onclick="setRange(60)">近 60 交易日</button>
-          <button class="pill active" id="range120" onclick="setRange(120)">近 120 交易日</button>
+          <button class="pill" id="range60" onclick="setRange(60)">近 60 日</button>
+          <button class="pill active" id="range120" onclick="setRange(120)">近 120 日</button>
         </div>
       </div>
       <div class="legend" id="chartLegend"></div>
@@ -329,73 +165,69 @@
       </div>
     </div>
 
-    <!-- Score Breakdown Bar Chart + Reasons -->
     <div class="two-col">
       <div class="card">
-        <h3 style="margin:0 0 12px 0;font-size:15px;">📊 三大维度得分柱状图（满分 100 分）</h3>
+        <h3 style="margin:0 0 11px 0;font-size:14.8px;">📊 四大维度净得分拆解（无基础分 · 0 起步）</h3>
         <div id="pillarBars"></div>
         <div id="adviceBox" class="advice-box"></div>
       </div>
       <div class="card">
-        <h3 style="margin:0 0 8px 0;font-size:15px;">🔍 为什么评出这个分？（逐项加减分透明拆解）</h3>
+        <h3 style="margin:0 0 8px 0;font-size:14.8px;">🔍 每一分是怎么来的？（完全透明加减明细）</h3>
         <ul class="reason-list" id="reasonList"></ul>
       </div>
     </div>
 
-    <!-- Full Transparent Scoring Methodology -->
     <div class="card" id="rulesSection">
-      <h3 style="margin:0 0 8px 0;font-size:16px;color:#0f172a;">📖 评分规则与看图买卖逻辑说明书（完全透明 · 拒绝黑盒）</h3>
-      <p style="margin:0 0 10px 0;font-size:13px;color:#475569;">
-        本系统严格围绕您提出的「<strong>价值投资选标的 + 看图决定买卖时点</strong>」三大原则构建，总分 <strong>100 分</strong>（由 3 大维度累加），所有指标均由真实历史日 K 线与财报估值实时算出：
+      <h3 style="margin:0 0 8px 0;font-size:16px;color:#0f172a;">📖 0 基础分计分公式 + 高位逃顶图形规则说明书</h3>
+      <p style="margin:0 0 10px 0;font-size:12.8px;color:#475569;">
+        本系统<strong>彻底取消基础分（从 0 分起步）</strong>：没有任何保底分数，完全按真实历史估值分位、EV/EBIT（含现金与负债）、股东回报率（分红+净回购-增发扣分）以及高位逃顶图形实时加减，<strong>净分范围约 -45 至 +100 分</strong>（负分直接代表高估/增发/顶部破位风险！）。
       </p>
       <table class="rules-table">
-        <thead>
-          <tr>
-            <th style="width:18%;">维度（满分）</th>
-            <th style="width:22%;">核心看什么？</th>
-            <th style="width:35%;">精确加减分公式</th>
-            <th>实战看图怎么用？</th>
-          </tr>
-        </thead>
+        <thead><tr><th style="width:18%;">维度（正向满分）</th><th style="width:24%;">核心指标</th><th>精确加减分规则</th></tr></thead>
         <tbody>
           <tr>
-            <td><strong>1. 价值估值分</strong><br><span style="color:#2563eb;font-weight:700;">满分 35 分</span><br>（基础分 18）</td>
-            <td>历史/当前 <strong>PE-TTM</strong>（市盈率）与 <strong>PB</strong>（市净率）</td>
+            <td><strong>1. 企业价值与历史相对估值</strong><br><span style="color:#2563eb;font-weight:700;">正向最高 +30 分</span></td>
+            <td><strong>EV/EBIT</strong>（穿透净现金/债务）+ <strong>5年自身历史 PE/PB/EV-EBIT 分位</strong> + 传统绝对 PE/PB</td>
             <td>
-              • PE ≤ 12x：<strong>+10 分</strong>；12–22x：<strong>+6 分</strong>；22–35x：<strong>+2 分</strong>；PE &gt; 60x：<strong>-5 分</strong>；亏损：<strong>-4 分</strong><br>
-              • PB ≤ 1.5x：<strong>+7 分</strong>；1.5–3.0x：<strong>+4 分</strong>；PB &gt; 10x：<strong>-3 分</strong>
+              • <strong>EV/EBIT 自身5年历史分位</strong>：倒数 ≤10% (<strong>+10分</strong>)、10–25% (+6)、25–40% (+3)、≥85% (<strong>-6分</strong>)<br>
+              • <strong>EV/EBIT 绝对水平</strong>：0–8x (<strong>+6分</strong>，自动透视账上净现金)、8–14x (+3)、&gt;35x 或负 EBIT (<strong>-4分</strong>)<br>
+              • <strong>PB 自身5年历史分位</strong>：倒数 ≤10% (<strong>+7分</strong>)、10–25% (+4)、≥85% (<strong>-4分</strong>)<br>
+              • <strong>PE 自身5年历史分位</strong>：倒数 ≤10% (<strong>+5分</strong>)、10–25% (+3)、≥85% (<strong>-4分</strong>)<br>
+              • 传统绝对 PE ≤15x 或 PB ≤1.2x 辅助 (+2分，轻权重，避免跨行业一刀切)
             </td>
-            <td>低 PE/PB 给股价托底，避免在估值泡沫顶点接盘；亏损或极高 PE/PB 标的必须更依赖右侧图形纪律。</td>
           </tr>
           <tr>
-            <td><strong>2. 高低位位置分</strong><br><span style="color:#059669;font-weight:700;">满分 30 分</span><br>（基础分 15）</td>
-            <td><strong>52 周价格分位</strong> + <strong>近 20 日涨跌幅</strong></td>
+            <td><strong>2. 股东回报率</strong><br><span style="color:#0f766e;font-weight:700;">正向最高 +20 分</span></td>
+            <td><strong>总股东回报率 = 股息率 + 净回购率</strong>（增发为负值并额外扣分）</td>
             <td>
-              • 52 周分位 ≤ 35%：<strong>+10 分</strong>；35%–60%：<strong>+6 分</strong>；≥ 88%：<strong>-8 分</strong><br>
-              • 近 20 日回踩 -25% ~ -5%：<strong>+5 分</strong>；近 20 日暴涨 ≥ +35%：<strong>-8 分</strong>
+              • 总股东回报率 ≥ 8% (<strong>+20分</strong>)、5%–8% (<strong>+15分</strong>)、3%–5% (<strong>+10分</strong>)、1%–3% (+5分)<br>
+              • <strong>增发稀释惩罚</strong>：净回购率 ≤ -5%（大幅增发抽血）<strong>直接扣 -10 分</strong>；-5% ~ -2% <strong>扣 -5 分</strong>！
             </td>
-            <td>对应「跌得多/低位可买，短期涨太多要防回撤」。52 周低位叠加适度回踩赔率最高；短期飙升超 35% 严禁追高。</td>
           </tr>
           <tr>
-            <td><strong>3. 筹码与图形分</strong><br><span style="color:#7c3aed;font-weight:700;">满分 35 分</span><br>（基础分 15）</td>
-            <td><strong>20 日涨跌量比（UD 比）</strong> + <strong>MA20/MA60 均线结构</strong> + <strong>RSI-14</strong></td>
+            <td><strong>3. 价格高低位</strong><br><span style="color:#059669;font-weight:700;">正向最高 +20 分</span></td>
+            <td>52周价格分位 + 近20日涨跌</td>
             <td>
-              • <strong>20 日上涨日总成交量 ÷ 下跌日总成交量（UD 比）</strong>：<br>
-                ≥ 1.50x：<strong>+12 分</strong>（大资金持续吸筹）；1.15–1.50x：<strong>+7 分</strong>；&lt; 0.75x：<strong>-8 分</strong>（大资金派发出货）<br>
-              • 现价站稳 MA20 且 ≥ MA60×0.95：<strong>+5 分</strong><br>
-              • RSI-14 在 38–65 健康区：<strong>+3 分</strong>；RSI ≥ 78 超买：<strong>-6 分</strong>
+              • 52周分位 ≤20% (+12)、20–35% (+8)、35–55% (+4)、≥88% (<strong>-8分</strong>)<br>
+              • 近20日回踩 -25%~-5% (+8)；近20日暴涨 ≥+35% (<strong>-8分</strong>)
             </td>
-            <td>看下方<strong>成交量柱状图</strong>最直观：底部区间「<strong>上涨柱高、下跌柱矮</strong>（UD ≥ 1.5）」代表大资金在一点点吸筹；高位出现「<strong>放巨量下跌长阴柱</strong>」代表大资金开始出货，是最重要的卖出信号！</td>
+          </tr>
+          <tr>
+            <td><strong>4. 筹码吸筹 &amp; 6大经典高位逃顶图形</strong><br><span style="color:#7c3aed;font-weight:700;">正向最高 +30 分</span><br><span style="color:#dc2626;font-weight:700;">逃顶重罚无保底</span></td>
+            <td>20日涨跌量比(UD) + 均线 + <strong>6大逃顶图形</strong></td>
+            <td>
+              • <strong>正向吸筹</strong>：20日UD比 ≥1.8x (+15)、1.3–1.8x (+10)、1.1–1.3x (+5)、&lt;0.75x (<strong>-10分出货</strong>)；站稳MA20/MA60 (+8)；RSI 35–65 (+7)<br>
+              • <strong>🚨 6大高位逃顶/跑路图形（触发即标红重罚并在图上画线）</strong>：<br>
+                ① <strong>双顶(M头)跌破颈线</strong> (<strong>-18分</strong>) / 右顶逼近颈线 (-9分)<br>
+                ② <strong>二次跌破20日线 / 跌穿前低支撑 / 放量失守60日生命线</strong> (<strong>-12 ~ -14分</strong>)<br>
+                ③ <strong>高位巨量长阴出货 / 放量长上影墓碑线</strong> (<strong>-9 ~ -12分</strong>)<br>
+                ④ <strong>高位价升 RSI 或量能顶背离</strong> (<strong>-7 ~ -8分</strong>)<br>
+                ⑤ <strong>欧奈尔机构连续派发日（高位近20日 ≥4天放量下跌）</strong> (<strong>-10分</strong>)<br>
+                ⑥ <strong>高位 MA5/MA20 死叉或偏离 MA60 超 +38% 极端乖离</strong> (<strong>-6分</strong>)
+            </td>
           </tr>
         </tbody>
       </table>
-      <div style="margin-top:10px;font-size:12.5px;color:#334155;background:#f8fafc;padding:10px 12px;border-radius:8px;border:1px solid #e2e8f0;">
-        <strong>🚦 四类操作信号触发条件：</strong><br>
-        • <span class="tag tag-buy">吸筹低位·关注买点</span>：总分 ≥ 76 且 UD 量比 ≥ 1.2 且 52 周分位 ≤ 65%（估值便宜 + 位置低 + 大资金悄悄买入）。<br>
-        • <span class="tag tag-buy">价值+筹码偏强</span>：总分 ≥ 72 且 UD 量比 ≥ 1.15（基本面与资金面共振，适合回调跟踪）。<br>
-        • <span class="tag tag-sell">高位过热/放量警惕</span>：（20 日涨 ≥ 35% 且 RSI ≥ 72）或（52 周分位 ≥ 92% 且单日放量跌 ≥ 3%、量比 ≥ 1.5），提示分批止盈、切勿追高。<br>
-        • <span class="tag tag-avoid">资金派发·规避接刀</span>：UD 量比 &lt; 0.72 且 20 日跌幅 ≥ 12%（下跌放量大资金出逃，切勿只因便宜就盲目抄底）。
-      </div>
     </div>
   </div>
 </div>
@@ -404,106 +236,77 @@
 const RAW_DATA = __DATA_JSON__;
 const STOCKS = RAW_DATA.stocks || [];
 const STOCK_MAP = new Map(STOCKS.map(s => [s.code.toUpperCase(), s]));
-
-let activeFilter = 'all';
-let selectedCode = STOCKS.length ? STOCKS[0].code : '';
-let chartDays = 120;
-let cnColor = true; // true: 红涨绿跌; false: 绿涨红跌
+let activeFilter = 'all', selectedCode = STOCKS.length ? STOCKS[0].code : '', chartDays = 120, cnColor = true;
 
 function upColor() { return cnColor ? '#dc2626' : '#16a34a'; }
 function dnColor() { return cnColor ? '#16a34a' : '#dc2626'; }
-
 function toggleColorScheme() {
   cnColor = !cnColor;
   document.getElementById('colorToggleBtn').textContent = cnColor ? '配色：红涨绿跌 (A/港)' : '配色：绿涨红跌 (美股)';
-  renderList();
-  renderDetail();
+  renderList(); renderDetail();
 }
-
-function setRange(days) {
-  chartDays = days;
-  document.getElementById('range60').classList.toggle('active', days === 60);
-  document.getElementById('range120').classList.toggle('active', days === 120);
+function setRange(d) {
+  chartDays = d;
+  document.getElementById('range60').classList.toggle('active', d === 60);
+  document.getElementById('range120').classList.toggle('active', d === 120);
   drawChart();
 }
-
 function setFilter(f, el) {
   activeFilter = f;
   document.querySelectorAll('#filterPills .pill').forEach(p => p.classList.remove('active'));
   if (el) el.classList.add('active');
   renderList();
 }
-
-function fmtPct(v) {
-  if (v === null || v === undefined) return '—';
-  return (v > 0 ? '+' : '') + v.toFixed(2) + '%';
-}
-
-function pctColor(v) {
-  if (v === null || v === undefined || v === 0) return '#64748b';
-  return v > 0 ? upColor() : dnColor();
-}
-
-function fmtVol(v) {
-  if (v >= 1e8) return (v / 1e8).toFixed(2) + '亿';
-  if (v >= 1e4) return (v / 1e4).toFixed(1) + '万';
-  return String(v);
-}
-
+function fmtPct(v) { return (v === null || v === undefined) ? '—' : ((v > 0 ? '+' : '') + v.toFixed(2) + '%'); }
+function pctColor(v) { return (!v) ? '#64748b' : (v > 0 ? upColor() : dnColor()); }
+function fmtVol(v) { return v >= 1e8 ? (v/1e8).toFixed(2)+'亿' : (v >= 1e4 ? (v/1e4).toFixed(1)+'万' : String(v)); }
 function signalClass(sig) {
+  if (sig.includes('破位') || sig.includes('派发')) return 'tag-danger';
+  if (sig.includes('警惕')) return 'tag-sell';
   if (sig.includes('买点') || sig.includes('偏强')) return 'tag-buy';
-  if (sig.includes('过热')) return 'tag-sell';
-  if (sig.includes('派发')) return 'tag-avoid';
   return 'tag-neu';
 }
 
 function renderList() {
   const q = document.getElementById('searchInput').value.trim().toLowerCase();
   const sortBy = document.getElementById('sortSelect').value;
-
   let list = STOCKS.filter(s => {
     if (activeFilter === 'buy' && !(s.signal.includes('买点') || s.signal.includes('偏强'))) return false;
-    if (activeFilter === 'sell' && !(s.signal.includes('过热') || (s.chg_20d >= 30 && s.pos_52w >= 85))) return false;
+    if (activeFilter === 'exit' && !((s.exit_tags && s.exit_tags.length) || s.signal.includes('逃顶') || s.signal.includes('警惕'))) return false;
+    if (activeFilter === 'sh' && !(s.shareholder_yield !== null && s.shareholder_yield >= 4.0)) return false;
     if (activeFilter === 'surge' && s.vol_ratio < 1.8) return false;
     if (activeFilter === '美股' && !(s.market === '美股' && s.asset_type === 'EQUITY')) return false;
     if (activeFilter === '港股' && !(s.market === '港股' && s.asset_type === 'EQUITY')) return false;
     if (activeFilter === 'A股' && !(s.market === 'A股' && s.asset_type === 'EQUITY')) return false;
     if (activeFilter === '日韩' && !(s.market === '日股' || s.market === '韩股')) return false;
     if (activeFilter === 'ETF' && s.asset_type !== 'ETF') return false;
-    if (q) {
-      const hay = (s.code + ' ' + s.name + ' ' + (s.industry || '') + ' ' + s.market).toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
+    if (q && !(s.code + ' ' + s.name + ' ' + (s.industry || '') + ' ' + s.market).toLowerCase().includes(q)) return false;
     return true;
   });
-
   list.sort((a, b) => {
-    if (sortBy === 'score_desc') return b.score - a.score || b.ud_vol_ratio - a.ud_vol_ratio;
+    if (sortBy === 'score_desc') return b.score - a.score;
     if (sortBy === 'score_asc') return a.score - b.score;
+    if (sortBy === 'sh_desc') return (b.shareholder_yield ?? -999) - (a.shareholder_yield ?? -999);
+    if (sortBy === 'eb_asc') return (a.evebit_pct ?? 999) - (b.evebit_pct ?? 999);
     if (sortBy === 'chg_desc') return b.chg_1d - a.chg_1d;
     if (sortBy === 'chg_asc') return a.chg_1d - b.chg_1d;
     if (sortBy === 'ud_desc') return b.ud_vol_ratio - a.ud_vol_ratio;
-    if (sortBy === 'vr_desc') return b.vol_ratio - a.vol_ratio;
-    if (sortBy === 'pos_asc') return a.pos_52w - b.pos_52w;
     return 0;
   });
-
   const container = document.getElementById('stockList');
-  if (!list.length) {
-    container.innerHTML = '<div style="padding:20px;text-align:center;color:#94a3b8;font-size:13px;">没有匹配的标的</div>';
-    return;
-  }
+  if (!list.length) { container.innerHTML = '<div style="padding:20px;text-align:center;color:#94a3b8;font-size:13px;">没有匹配的标的</div>'; return; }
   container.innerHTML = list.map(s => {
-    const sbCls = s.score >= 75 ? 'sb-high' : (s.score >= 55 ? 'sb-mid' : 'sb-low');
+    const sbCls = s.score >= 50 ? 'sb-high' : (s.score >= 15 ? 'sb-mid' : 'sb-neg');
     const act = s.code === selectedCode ? ' active' : '';
+    const exitMark = (s.exit_tags && s.exit_tags.length) ? ' 🚨' : '';
     return `<div class="stock-item${act}" onclick="selectStock('${s.code}')">
       <div class="si-left">
-        <div class="si-title">${s.name}</div>
-        <div class="si-sub">${s.code} · ${s.market}${s.asset_type === 'ETF' ? ' ETF' : ''} · ${s.close}</div>
+        <div class="si-title">${s.name}${exitMark}</div>
+        <div class="si-sub">${s.code} · ${s.market} · ${s.close}</div>
       </div>
       <div class="si-right">
-        <div class="score-badge ${sbCls}">${s.score}分</div>
-        <div style="font-size:12px;font-weight:700;color:${pctColor(s.chg_1d)};">${fmtPct(s.chg_1d)}</div>
+        <div class="score-badge ${sbCls}">${s.score > 0 ? '+'+s.score : s.score}分</div>
+        <div style="font-size:11.8px;font-weight:700;color:${pctColor(s.chg_1d)};">${fmtPct(s.chg_1d)}</div>
       </div>
     </div>`;
   }).join('');
@@ -513,22 +316,17 @@ function selectStock(code, updateHash = true) {
   const s = STOCK_MAP.get(String(code).toUpperCase());
   if (!s) return;
   selectedCode = s.code;
-  if (updateHash) {
-    history.replaceState(null, '', '#stock=' + encodeURIComponent(s.code));
-  }
-  renderList();
-  renderDetail();
+  if (updateHash) history.replaceState(null, '', '#stock=' + encodeURIComponent(s.code));
+  renderList(); renderDetail();
 }
 
 function renderDetail() {
   const s = STOCK_MAP.get(selectedCode.toUpperCase());
   if (!s) return;
-
   document.getElementById('shTitle').innerHTML =
-    `${s.name} <span style="font-size:15px;color:#475569;font-weight:600;">(${s.code})</span> ` +
-    `<span class="tag tag-mkt">${s.market}${s.asset_type === 'ETF' ? ' · ETF' : ''}</span>` +
+    `${s.name} <span style="font-size:14.5px;color:#475569;font-weight:600;">(${s.code})</span> ` +
+    `<span class="tag tag-mkt">${s.market}${s.asset_type==='ETF'?' · ETF':''}</span>` +
     (s.industry ? `<span class="tag tag-mkt">${s.industry}</span>` : '');
-
   document.getElementById('shPrice').textContent = s.close;
   document.getElementById('shPrice').style.color = pctColor(s.chg_1d);
   document.getElementById('shChanges').innerHTML =
@@ -536,47 +334,58 @@ function renderDetail() {
     `<span style="color:${pctColor(s.chg_5d)}">5日 ${fmtPct(s.chg_5d)}</span> · ` +
     `<span style="color:${pctColor(s.chg_20d)}">20日 ${fmtPct(s.chg_20d)}</span> · ` +
     `<span style="color:${pctColor(s.chg_60d)}">60日 ${fmtPct(s.chg_60d)}</span>`;
-  document.getElementById('shSub').textContent = `最新交易日：${s.last_date} ｜ 52周区间：${s.lo_52w} – ${s.hi_52w} ｜ 直达链接：#stock=${s.code}`;
+  document.getElementById('shSub').textContent = `最新交易日：${s.last_date} ｜ 52周区间：${s.lo_52w} – ${s.hi_52w}`;
 
   const scoreEl = document.getElementById('shScore');
-  scoreEl.textContent = s.score;
-  scoreEl.style.color = s.score >= 75 ? '#166534' : (s.score >= 55 ? '#0369a1' : '#b91c1c');
+  scoreEl.textContent = (s.score > 0 ? '+' : '') + s.score;
+  scoreEl.style.color = s.score >= 50 ? '#166534' : (s.score >= 15 ? '#0369a1' : '#dc2626');
   document.getElementById('shSignalTag').innerHTML = `<span class="tag ${signalClass(s.signal)}">${s.signal}</span>`;
 
-  document.getElementById('kpiGrid').innerHTML = [
-    ['PE-TTM（市盈率）', s.pe_ttm !== null ? s.pe_ttm.toFixed(1) + 'x' : '亏损/无'],
-    ['PB（市净率）', s.pb !== null ? s.pb.toFixed(2) + 'x' : '—'],
-    ['52周价格分位', s.pos_52w.toFixed(1) + '%'],
-    ['20日涨跌量比(UD)', s.ud_vol_ratio.toFixed(2) + 'x'],
-    ['今日量比 (vs 20日均)', s.vol_ratio.toFixed(2) + 'x'],
-    ['RSI-14 强弱', s.rsi14.toFixed(1)],
-    ['20日均线 (MA20)', s.ma20],
-    ['60日均线 (MA60)', s.ma60],
-  ].map(([k, v]) => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div></div>`).join('');
+  const eb = document.getElementById('exitBanner');
+  if (s.exit_tags && s.exit_tags.length) {
+    eb.style.display = 'block';
+    eb.innerHTML = `<strong>触发高位逃顶/跑路图形警报：</strong>` + s.exit_tags.map(t => `<span class="tag tag-danger" style="margin:2px 4px 2px 0;">${t}</span>`).join('');
+  } else {
+    eb.style.display = 'none';
+  }
 
-  // Three Pillar Horizontal Bar Chart
+  const fmtPctRank = p => (p !== null && p !== undefined) ? `5年历史第 ${p.toFixed(0)}% 分位` : '历史分位暂无';
+  document.getElementById('kpiGrid').innerHTML = [
+    ['EV / EBIT（含现金债务）', s.evebit !== null ? s.evebit.toFixed(1)+'x' : '—', fmtPctRank(s.evebit_pct)],
+    ['总股东回报率', s.shareholder_yield !== null ? (s.shareholder_yield>0?'+':'')+s.shareholder_yield.toFixed(2)+'%' : '—',
+      `分红 ${s.div_yield!==null?s.div_yield.toFixed(1)+'%':'—'} / 回购 ${s.buyback_yield!==null?(s.buyback_yield>0?'+':'')+s.buyback_yield.toFixed(1)+'%':'—'}`],
+    ['PE-TTM（绝对 / 历史）', s.pe !== null ? s.pe.toFixed(1)+'x' : '亏损/无', fmtPctRank(s.pe_pct)],
+    ['PB（绝对 / 历史）', s.pb !== null ? s.pb.toFixed(2)+'x' : '—', fmtPctRank(s.pb_pct)],
+    ['52周价格分位', s.pos_52w.toFixed(1)+'%', `MA20: ${s.ma20} / MA60: ${s.ma60}`],
+    ['20日涨跌量比 (UD)', s.ud_vol_ratio.toFixed(2)+'x', `今日量比 ${s.vol_ratio.toFixed(2)}x · RSI ${s.rsi14}`],
+  ].map(([k, v, sub]) => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div><div class="sub">${sub}</div></div>`).join('');
+
   const pillars = [
-    { name: '1. 价值估值分（PE / PB 安全边际）', val: s.score_val, max: 35, color: '#2563eb' },
-    { name: '2. 高低位与涨跌位置分（52周分位 / 20日涨跌）', val: s.score_pos, max: 30, color: '#059669' },
-    { name: '3. 筹码面与图形结构分（20日UD吸筹比 / 均线 / RSI）', val: s.score_chip, max: 35, color: '#7c3aed' },
+    { name: '1. 企业价值与历史估值（EV/EBIT + 5年PE/PB分位）', val: s.score_val, max: 30, color: '#2563eb' },
+    { name: '2. 股东回报率（分红 + 净回购 - 增发扣分）', val: s.score_sh, max: 20, color: '#0f766e' },
+    { name: '3. 价格高低位与回踩位置', val: s.score_pos, max: 20, color: '#059669' },
+    { name: '4. 筹码吸筹与高位逃顶图形（破位/双顶重罚）', val: s.score_chip, max: 30, color: '#7c3aed' },
   ];
   document.getElementById('pillarBars').innerHTML = pillars.map(p => {
     const pct = Math.max(0, Math.min(100, (p.val / p.max) * 100));
+    const col = p.val < 0 ? '#dc2626' : p.color;
     return `<div class="bar-row">
-      <div class="bar-label"><span>${p.name}</span><span style="color:${p.color};">${p.val} / ${p.max} 分</span></div>
-      <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%;background:${p.color};"></div></div>
+      <div class="bar-label"><span>${p.name}</span><span style="color:${col};">${p.val > 0 ? '+'+p.val : p.val} / ${p.max} 分</span></div>
+      <div class="bar-track"><div class="bar-fill" style="width:${p.val < 0 ? Math.min(100, Math.abs(p.val)/p.max*100) : pct}%;background:${col};"></div></div>
     </div>`;
   }).join('');
 
   const advEl = document.getElementById('adviceBox');
-  advEl.className = 'advice-box ' + (s.signal.includes('买点') || s.signal.includes('偏强') ? 'good' : (s.signal.includes('过热') || s.signal.includes('派发') ? 'warn' : ''));
+  advEl.className = 'advice-box ' + (s.signal.includes('破位') || s.signal.includes('警惕') || s.signal.includes('派发') ? 'danger' : (s.signal.includes('买点') || s.signal.includes('偏强') ? 'good' : ''));
   advEl.innerHTML = `<strong>💡 看图操作参考：</strong>${s.advice}`;
 
-  document.getElementById('reasonList').innerHTML = (s.reasons || []).map(r => {
-    const cls = r.kind === 'pos' ? 'd-pos' : (r.kind === 'neg' ? 'd-neg' : (r.kind === 'base' ? 'd-base' : 'd-neu'));
-    const txt = r.delta > 0 ? ('+' + r.delta + ' 分') : (r.delta < 0 ? (r.delta + ' 分') : '0 分');
-    return `<li><span><strong style="color:#334155;">[${r.pillar}]</strong> ${r.text}</span><span class="delta ${cls}">${txt}</span></li>`;
-  }).join('');
+  document.getElementById('reasonList').innerHTML = (s.reasons || []).length
+    ? s.reasons.map(r => {
+        const cls = r.kind === 'pos' ? 'd-pos' : (r.kind === 'neg' ? 'd-neg' : 'd-neu');
+        const txt = r.delta > 0 ? ('+' + r.delta + ' 分') : (r.delta < 0 ? (r.delta + ' 分') : '0 分');
+        return `<li><span><strong style="color:#334155;">[${r.pillar}]</strong> ${r.text}</span><span class="delta ${cls}">${txt}</span></li>`;
+      }).join('')
+    : '<li style="color:#94a3b8;">未触发加分或扣分项（净得 0 分）</li>';
 
   document.getElementById('chartLegend').innerHTML =
     `<span><i class="dot" style="background:${upColor()}"></i>上涨K线/买盘量柱</span>` +
@@ -584,19 +393,16 @@ function renderDetail() {
     `<span><i class="dot" style="background:#f59e0b"></i>MA20</span>` +
     `<span><i class="dot" style="background:#2563eb"></i>MA60</span>` +
     `<span><i class="dot" style="background:#9333ea"></i>MA120</span>` +
-    `<span>— — 成交量 20日均量线（柱子明显高于虚线 = 放量）</span>`;
+    ((s.markers && (s.markers.neckline || s.markers.support_break)) ? `<span style="color:#dc2626;font-weight:700;">— — 红色虚线：双顶颈线 / 破位支撑参考位</span>` : '');
 
   drawChart();
 }
 
 let lastChartState = null;
-
 function calcMA(bars, period) {
-  const out = [];
-  let sum = 0;
+  const out = []; let sum = 0;
   for (let i = 0; i < bars.length; i++) {
-    sum += bars[i][4];
-    if (i >= period) sum -= bars[i - period][4];
+    sum += bars[i][4]; if (i >= period) sum -= bars[i - period][4];
     out.push(i >= period - 1 ? sum / period : null);
   }
   return out;
@@ -605,225 +411,118 @@ function calcMA(bars, period) {
 function drawChart(hoverIdx = -1) {
   const s = STOCK_MAP.get(selectedCode.toUpperCase());
   const canvas = document.getElementById('klineCanvas');
-  if (!s || !canvas) return;
-  const allBars = s.bars || [];
-  if (!allBars.length) return;
-
-  const ma20All = calcMA(allBars, 20);
-  const ma60All = calcMA(allBars, 60);
-  const ma120All = calcMA(allBars, 120);
-  const volMa20All = [];
-  let vsum = 0;
-  for (let i = 0; i < allBars.length; i++) {
-    vsum += allBars[i][5];
-    if (i >= 20) vsum -= allBars[i - 20][5];
-    volMa20All.push(vsum / Math.min(i + 1, 20));
-  }
-
+  if (!s || !canvas || !(s.bars && s.bars.length)) return;
+  const allBars = s.bars;
+  const ma20All = calcMA(allBars, 20), ma60All = calcMA(allBars, 60), ma120All = calcMA(allBars, 120);
+  const volMa20All = []; let vsum = 0;
+  for (let i = 0; i < allBars.length; i++) { vsum += allBars[i][5]; if (i >= 20) vsum -= allBars[i - 20][5]; volMa20All.push(vsum / Math.min(i + 1, 20)); }
   const start = Math.max(0, allBars.length - chartDays);
-  const bars = allBars.slice(start);
-  const ma20 = ma20All.slice(start);
-  const ma60 = ma60All.slice(start);
-  const ma120 = ma120All.slice(start);
-  const volMa20 = volMa20All.slice(start);
+  const bars = allBars.slice(start), ma20 = ma20All.slice(start), ma60 = ma60All.slice(start), ma120 = ma120All.slice(start), volMa20 = volMa20All.slice(start);
 
-  const dpr = window.devicePixelRatio || 1;
-  const W = canvas.clientWidth;
-  const H = canvas.clientHeight;
-  canvas.width = Math.round(W * dpr);
-  canvas.height = Math.round(H * dpr);
-  const ctx = canvas.getContext('2d');
-  ctx.scale(dpr, dpr);
-
-  ctx.clearRect(0, 0, W, H);
-  const padL = 56, padR = 16, padT = 14, padB = 24;
-  const plotW = W - padL - padR;
-  const priceH = Math.round((H - padT - padB) * 0.66);
-  const gapH = 18;
-  const volTop = padT + priceH + gapH;
-  const volH = H - padB - volTop;
+  const dpr = window.devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
+  canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+  const ctx = canvas.getContext('2d'); ctx.scale(dpr, dpr); ctx.clearRect(0, 0, W, H);
+  const padL = 56, padR = 16, padT = 14, padB = 24, plotW = W - padL - padR;
+  const priceH = Math.round((H - padT - padB) * 0.66), volTop = padT + priceH + 18, volH = H - padB - volTop;
 
   let pMin = Infinity, pMax = -Infinity, vMax = 1;
   bars.forEach((b, i) => {
-    pMin = Math.min(pMin, b[3]);
-    pMax = Math.max(pMax, b[2]);
+    pMin = Math.min(pMin, b[3]); pMax = Math.max(pMax, b[2]);
     if (ma20[i]) { pMin = Math.min(pMin, ma20[i]); pMax = Math.max(pMax, ma20[i]); }
     if (ma60[i]) { pMin = Math.min(pMin, ma60[i]); pMax = Math.max(pMax, ma60[i]); }
     vMax = Math.max(vMax, b[5]);
   });
-  const pPad = (pMax - pMin) * 0.06 || 1;
-  pMin -= pPad; pMax += pPad;
-
+  const pPad = (pMax - pMin) * 0.06 || 1; pMin -= pPad; pMax += pPad;
   const xOf = i => padL + ((i + 0.5) / bars.length) * plotW;
   const yOfP = p => padT + (1 - (p - pMin) / (pMax - pMin)) * priceH;
   const yOfV = v => volTop + (1 - v / vMax) * volH;
 
-  // Grid lines
-  ctx.strokeStyle = '#e2e8f0';
-  ctx.lineWidth = 1;
-  ctx.fillStyle = '#64748b';
-  ctx.font = '11px -apple-system, sans-serif';
-  ctx.textAlign = 'right';
+  ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 1; ctx.fillStyle = '#64748b'; ctx.font = '11px -apple-system, sans-serif'; ctx.textAlign = 'right';
   for (let k = 0; k <= 4; k++) {
-    const p = pMin + (pMax - pMin) * (k / 4);
-    const y = yOfP(p);
+    const p = pMin + (pMax - pMin) * (k / 4), y = yOfP(p);
     ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
     ctx.fillText(p >= 100 ? p.toFixed(1) : p.toFixed(2), padL - 6, y + 4);
   }
+  ctx.strokeStyle = '#cbd5e1'; ctx.beginPath(); ctx.moveTo(padL, volTop - 4); ctx.lineTo(W - padR, volTop - 4); ctx.stroke();
+  ctx.textAlign = 'left'; ctx.fillStyle = '#64748b'; ctx.fillText('成交量柱状图（高柱=放量）', padL + 2, volTop + 9);
+  ctx.textAlign = 'right'; ctx.fillText(fmtVol(vMax), padL - 6, volTop + 10);
 
-  // Volume panel divider & label
-  ctx.strokeStyle = '#cbd5e1';
-  ctx.beginPath(); ctx.moveTo(padL, volTop - 4); ctx.lineTo(W - padR, volTop - 4); ctx.stroke();
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#64748b';
-  ctx.fillText('成交量柱状图（高柱=放量）', padL + 2, volTop + 9);
-  ctx.textAlign = 'right';
-  ctx.fillText(fmtVol(vMax), padL - 6, volTop + 10);
-
-  // Candlesticks & Volume Bars
   const bw = Math.max(2, Math.min(10, (plotW / bars.length) * 0.68));
   bars.forEach((b, i) => {
-    const x = xOf(i);
-    const isUp = b[4] >= b[1];
-    const col = isUp ? upColor() : dnColor();
-
-    // Wick
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.moveTo(x, yOfP(b[2]));
-    ctx.lineTo(x, yOfP(b[3]));
-    ctx.stroke();
-
-    // Body
+    const x = xOf(i), isUp = b[4] >= b[1], col = isUp ? upColor() : dnColor();
+    ctx.strokeStyle = col; ctx.lineWidth = 1.1; ctx.beginPath(); ctx.moveTo(x, yOfP(b[2])); ctx.lineTo(x, yOfP(b[3])); ctx.stroke();
     const yO = yOfP(b[1]), yC = yOfP(b[4]);
-    const top = Math.min(yO, yC);
-    const h = Math.max(1.5, Math.abs(yC - yO));
-    ctx.fillStyle = col;
-    ctx.fillRect(x - bw / 2, top, bw, h);
-
-    // Volume bar
-    const yv = yOfV(b[5]);
-    ctx.globalAlpha = 0.78;
-    ctx.fillStyle = col;
-    ctx.fillRect(x - bw / 2, yv, bw, Math.max(1, volTop + volH - yv));
-    ctx.globalAlpha = 1;
+    ctx.fillStyle = col; ctx.fillRect(x - bw / 2, Math.min(yO, yC), bw, Math.max(1.5, Math.abs(yC - yO)));
+    const yv = yOfV(b[5]); ctx.globalAlpha = 0.78; ctx.fillRect(x - bw / 2, yv, bw, Math.max(1, volTop + volH - yv)); ctx.globalAlpha = 1;
   });
 
-  // Moving averages
-  function drawLine(arr, color, dashed = false) {
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash(dashed ? [4, 3] : []);
-    ctx.beginPath();
-    let started = false;
-    arr.forEach((v, i) => {
-      if (v === null) return;
-      const x = xOf(i), y = yOfP(v);
-      if (!started) { ctx.moveTo(x, y); started = true; }
-      else ctx.lineTo(x, y);
-    });
+  function drawLine(arr, color) {
+    ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.beginPath(); let st = false;
+    arr.forEach((v, i) => { if (v === null) return; const x = xOf(i), y = yOfP(v); if (!st) { ctx.moveTo(x, y); st = true; } else ctx.lineTo(x, y); });
     ctx.stroke();
-    ctx.setLineDash([]);
   }
-  drawLine(ma20, '#f59e0b');
-  drawLine(ma60, '#2563eb');
-  drawLine(ma120, '#9333ea');
+  drawLine(ma20, '#f59e0b'); drawLine(ma60, '#2563eb'); drawLine(ma120, '#9333ea');
 
-  // 20D avg volume line
-  ctx.strokeStyle = '#475569';
-  ctx.lineWidth = 1.2;
-  ctx.setLineDash([4, 3]);
-  ctx.beginPath();
-  volMa20.forEach((v, i) => {
-    const x = xOf(i), y = yOfV(v);
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.stroke();
-  ctx.setLineDash([]);
+  // Draw Double-Top Neckline or Support Breakdown line directly on chart!
+  if (s.markers) {
+    const refLv = s.markers.neckline || s.markers.support_break;
+    const refLbl = s.markers.neckline ? `M头颈线 ${s.markers.neckline}` : (s.markers.support_break ? `破位前低 ${s.markers.support_break}` : '');
+    if (refLv && refLv >= pMin && refLv <= pMax) {
+      const yr = yOfP(refLv);
+      ctx.strokeStyle = '#dc2626'; ctx.lineWidth = 1.5; ctx.setLineDash([6, 4]);
+      ctx.beginPath(); ctx.moveTo(padL, yr); ctx.lineTo(W - padR, yr); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = '#dc2626'; ctx.textAlign = 'left'; ctx.font = 'bold 11px -apple-system, sans-serif';
+      ctx.fillText(refLbl, padL + 6, yr - 4);
+    }
+  }
 
-  // X-axis dates
-  ctx.fillStyle = '#64748b';
-  ctx.textAlign = 'center';
+  ctx.strokeStyle = '#475569'; ctx.lineWidth = 1.2; ctx.setLineDash([4, 3]); ctx.beginPath();
+  volMa20.forEach((v, i) => { const x = xOf(i), y = yOfV(v); if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+  ctx.stroke(); ctx.setLineDash([]);
+
+  ctx.fillStyle = '#64748b'; ctx.textAlign = 'center'; ctx.font = '11px -apple-system, sans-serif';
   const step = Math.max(1, Math.floor(bars.length / 6));
-  for (let i = 0; i < bars.length; i += step) {
-    ctx.fillText(bars[i][0].slice(5), xOf(i), H - 6);
-  }
+  for (let i = 0; i < bars.length; i += step) ctx.fillText(bars[i][0].slice(5), xOf(i), H - 6);
   ctx.fillText(bars[bars.length - 1][0].slice(5), xOf(bars.length - 1), H - 6);
 
-  // Crosshair
   if (hoverIdx >= 0 && hoverIdx < bars.length) {
-    const hx = xOf(hoverIdx);
-    const hy = yOfP(bars[hoverIdx][4]);
-    ctx.strokeStyle = 'rgba(15,23,42,0.45)';
-    ctx.lineWidth = 1;
-    ctx.setLineDash([3, 3]);
+    const hx = xOf(hoverIdx), hy = yOfP(bars[hoverIdx][4]);
+    ctx.strokeStyle = 'rgba(15,23,42,0.45)'; ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
     ctx.beginPath(); ctx.moveTo(hx, padT); ctx.lineTo(hx, H - padB); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(padL, hy); ctx.lineTo(W - padR, hy); ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.beginPath(); ctx.moveTo(padL, hy); ctx.lineTo(W - padR, hy); ctx.stroke(); ctx.setLineDash([]);
   }
-
   lastChartState = { bars, ma20, ma60, volMa20, padL, plotW, W };
 }
 
-// Mouse hover handler
-const kCanvas = document.getElementById('klineCanvas');
-const tooltip = document.getElementById('chartTooltip');
+const kCanvas = document.getElementById('klineCanvas'), tooltip = document.getElementById('chartTooltip');
 kCanvas.addEventListener('mousemove', e => {
   if (!lastChartState) return;
-  const rect = kCanvas.getBoundingClientRect();
-  const mx = e.clientX - rect.left;
+  const rect = kCanvas.getBoundingClientRect(), mx = e.clientX - rect.left;
   const { bars, ma20, ma60, volMa20, padL, plotW, W } = lastChartState;
   const idx = Math.floor(((mx - padL) / plotW) * bars.length);
-  if (idx < 0 || idx >= bars.length) {
-    tooltip.style.display = 'none';
-    drawChart(-1);
-    return;
-  }
+  if (idx < 0 || idx >= bars.length) { tooltip.style.display = 'none'; drawChart(-1); return; }
   drawChart(idx);
-  const b = bars[idx];
-  const prev = idx > 0 ? bars[idx - 1][4] : b[1];
-  const chg = prev > 0 ? ((b[4] / prev - 1) * 100) : 0;
-  const vr = volMa20[idx] > 0 ? (b[5] / volMa20[idx]) : 1;
-  tooltip.innerHTML =
-    `<div style="font-weight:700;margin-bottom:3px;border-bottom:1px solid #334155;padding-bottom:2px;">${b[0]}</div>` +
+  const b = bars[idx], prev = idx > 0 ? bars[idx - 1][4] : b[1];
+  const chg = prev > 0 ? ((b[4] / prev - 1) * 100) : 0, vr = volMa20[idx] > 0 ? (b[5] / volMa20[idx]) : 1;
+  tooltip.innerHTML = `<div style="font-weight:700;margin-bottom:3px;border-bottom:1px solid #334155;padding-bottom:2px;">${b[0]}</div>` +
     `开：${b[1]}　高：${b[2]}<br>低：${b[3]}　收：<strong>${b[4]}</strong> (<span style="color:${chg>=0?'#f87171':'#4ade80'}">${fmtPct(chg)}</span>)<br>` +
-    `量：${fmtVol(b[5])}（均量比 <strong>${vr.toFixed(2)}x</strong>）<br>` +
-    `MA20：${ma20[idx] ? ma20[idx].toFixed(2) : '—'}　MA60：${ma60[idx] ? ma60[idx].toFixed(2) : '—'}`;
+    `量：${fmtVol(b[5])}（均量比 <strong>${vr.toFixed(2)}x</strong>）<br>MA20：${ma20[idx]?ma20[idx].toFixed(2):'—'}　MA60：${ma60[idx]?ma60[idx].toFixed(2):'—'}`;
   tooltip.style.display = 'block';
-  const tx = mx + 14 + 190 > W ? mx - 195 : mx + 14;
-  tooltip.style.left = Math.max(8, tx) + 'px';
+  tooltip.style.left = Math.max(8, mx + 14 + 195 > W ? mx - 200 : mx + 14) + 'px';
   tooltip.style.top = '16px';
 });
-kCanvas.addEventListener('mouseleave', () => {
-  tooltip.style.display = 'none';
-  drawChart(-1);
-});
+kCanvas.addEventListener('mouseleave', () => { tooltip.style.display = 'none'; drawChart(-1); });
 window.addEventListener('resize', () => drawChart(-1));
 
 function applyHash() {
   const h = window.location.hash || '';
-  if (h === '#rules') {
-    setTimeout(() => document.getElementById('rulesSection').scrollIntoView({behavior:'smooth'}), 100);
-    return;
-  }
+  if (h === '#rules') { setTimeout(() => document.getElementById('rulesSection').scrollIntoView({behavior:'smooth'}), 100); renderList(); renderDetail(); return; }
   const m = h.match(/stock=([^&]+)/i);
-  if (m) {
-    const code = decodeURIComponent(m[1]).toUpperCase();
-    if (STOCK_MAP.has(code)) {
-      selectStock(code, false);
-      return;
-    }
-  }
-  renderList();
-  renderDetail();
+  if (m && STOCK_MAP.has(decodeURIComponent(m[1]).toUpperCase())) { selectStock(decodeURIComponent(m[1]).toUpperCase(), false); return; }
+  renderList(); renderDetail();
 }
 window.addEventListener('hashchange', applyHash);
-
-// Init
-document.getElementById('metaInfo').textContent =
-  `更新时间：${RAW_DATA.generated_at} ｜ 覆盖 ${STOCKS.length} 只标的（点击左侧列表或邮件直达链接即可查看每只股的K线柱状图与逐分拆解）`;
+document.getElementById('metaInfo').textContent = `更新时间：${RAW_DATA.generated_at} ｜ 覆盖 ${STOCKS.length} 只标的（0基础分透明评分 · 含5年历史估值分位、EV/EBIT、股东回报率与6大逃顶图形）`;
 applyHash();
 </script>
 </body>
