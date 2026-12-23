@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-云端每日投资简报生成器与 SMTP 自动投递脚本（GitHub Actions 专用，零第三方依赖）
-- 严禁包含任何违规词或未核实编造数据
-- 链接指向永久公网 HTTPS GitHub Pages 看图网站（手机/电脑/任何收件人直接点开）
-- 凭据全部来自环境变量（GitHub Actions Encrypted Secrets），代码中零硬编码隐私
+云端每日投资简报生成器与 SMTP 自动投递脚本（V2 升级版）：
+  1. 0 基础分 + 5年历史 PE/PB/EV-EBIT 分位 + 股东回报率（分红+净回购-增发扣分）
+  2. 6 大经典高位逃顶/跑路图形预警（双顶M头破位、二次破位、高位巨量长阴、顶背离、机构连续派发、高位死叉）
+  3. Substack & YouTube 严格近 14 天过滤（超两周未更新自动折叠为底部一行，不刷屏旧文）
+  4. 10 只主动 ETF 每日持仓表抓取 + 自动对比昨日快照，重点突出「真实增减仓/新进/清仓调仓」
 """
 
 import datetime
@@ -24,11 +25,13 @@ from email.mime.text import MIMEText
 from email.utils import formataddr
 
 REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
-SNAP_PATH = REPO_DIR / "data" / "watchlist_latest.json"
+DATA_DIR = REPO_DIR / "data"
+SNAP_PATH = DATA_DIR / "watchlist_latest.json"
+ETF_SNAP_PATH = DATA_DIR / "etf_holdings_snapshot.json"
 PUBLIC_URL = os.environ.get("PUBLIC_SITE_URL", "https://yicheng3-prog.github.io/daily-briefing/chart_report.html").rstrip("/")
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "Accept": "*/*",
 }
 
@@ -46,16 +49,16 @@ SUBSTACK_AUTHORS = [
 ]
 
 ACTIVE_ETFS = [
-    ("AGIX", "KraneShares Public-Private AI & Tech ETF", "KraneShares / Etai Friedman", "https://kraneshares.com/", "重仓 SpaceX、Anthropic、Meta、Alphabet、微软、英伟达等一二级 AI 标的"),
-    ("WAGN", "Pabrai Wagons ETF", "Mohnish Pabrai", "https://www.wagonsetf.com/", "集中持有土耳其物流 REIT、海上钻井、炼焦煤及软件并购平台"),
-    ("ORR", "Militia Long/Short Equity ETF", "David Orr", "https://militiaetf.com/", "全球多空主动策略，含罗素2000期货、日本光通信/良品计划及金融能源"),
-    ("COPY", "Tweedy, Browne Insider + Value ETF", "Tweedy, Browne", "https://www.tweedyetfs.com/", "450+只全球内部人增持与低估值分散组合（欧股超40%）"),
-    ("DFNL", "Davis Select Financial ETF", "Chris Davis", "https://davisetfs.com/", "集中持有 Capital One、伯克希尔、Markel、区域银行等约30只金融股"),
-    ("DINT", "Davis Select International ETF", "Danton Goei", "https://davisetfs.com/", "集中持有满帮、JBS、携程、伊藤忠、SAP、友邦、三星、宁德时代等非美股"),
-    ("IVAL", "Alpha Architect Intl Quant Value ETF", "Alpha Architect", "https://funds.alphaarchitect.com/documents/", "量化深度价值非美发达市场组合（日股占比约60%，含日航/电装等）"),
-    ("QMOM", "Alpha Architect U.S. Quant Momentum ETF", "Alpha Architect", "https://funds.alphaarchitect.com/documents/", "月度再平衡美股高动量等权组合（约50只美股）"),
-    ("GVAL", "Cambria Global Value ETF", "Meb Faber", "https://www.cambriafunds.com/", "全球深度低估国家组合（中欧、拉美、金融与公用事业权重高，逼近$500M红线）"),
-    ("ZIG", "The Acquirers Fund ETF", "Tobias Carlisle", "https://acquirersfund.com/", "约30只美股深度价值近等权组合（LOPE、BLDR、NVR、CTVA、EOG等）"),
+    ("AGIX", "KraneShares AI & Tech", "KraneShares / Etai Friedman", "https://kraneshares.com/"),
+    ("WAGN", "Pabrai Wagons", "Mohnish Pabrai", "https://www.wagonsetf.com/"),
+    ("ORR", "Militia Long/Short", "David Orr", "https://militiaetf.com/"),
+    ("COPY", "Tweedy Insider+Value", "Tweedy, Browne", "https://www.tweedyetfs.com/"),
+    ("DFNL", "Davis Select Financial", "Chris Davis", "https://davisetfs.com/"),
+    ("DINT", "Davis Select Intl", "Danton Goei", "https://davisetfs.com/"),
+    ("IVAL", "Alpha Architect Intl Val", "Alpha Architect", "https://funds.alphaarchitect.com/documents/"),
+    ("QMOM", "Alpha Architect US Mom", "Alpha Architect", "https://funds.alphaarchitect.com/documents/"),
+    ("GVAL", "Cambria Global Value", "Meb Faber", "https://www.cambriafunds.com/"),
+    ("ZIG", "The Acquirers Fund", "Tobias Carlisle", "https://acquirersfund.com/"),
 ]
 
 YOUTUBE_CREATORS = [
@@ -77,15 +80,13 @@ def http_get(url: str, timeout: int = 12) -> str:
         return resp.read().decode("utf-8", "replace")
 
 
-def clean_html_text(s: str, max_len: int = 160) -> str:
+def clean_html_text(s: str, max_len: int = 150) -> str:
     if not s:
         return ""
     txt = re.sub(r"<[^>]+>", " ", s)
     txt = html.unescape(txt)
     txt = re.sub(r"\s+", " ", txt).strip()
-    if len(txt) > max_len:
-        txt = txt[:max_len].rstrip() + "…"
-    return txt
+    return (txt[:max_len].rstrip() + "…") if len(txt) > max_len else txt
 
 
 def slink(code: str, label: str) -> str:
@@ -109,16 +110,16 @@ def fetch_indices():
     rows = []
     for name, ep, sym in targets:
         try:
-            if ep == "fqkline":
-                u = f"https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param={sym},day,,,5,qfq"
-            else:
-                u = f"https://web.ifzq.gtimg.cn/appstock/app/{ep}/get?param={sym},day,,,5,qfq"
+            u = (
+                f"https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param={sym},day,,,5,qfq"
+                if ep == "fqkline"
+                else f"https://web.ifzq.gtimg.cn/appstock/app/{ep}/get?param={sym},day,,,5,qfq"
+            )
             j = json.loads(http_get(u, timeout=10))
             inner = (j.get("data") or {}).get(sym) or {}
             bars = inner.get("qfqday") or inner.get("day") or []
             if len(bars) >= 2:
-                c = float(bars[-1][2])
-                p = float(bars[-2][2])
+                c, p = float(bars[-1][2]), float(bars[-2][2])
                 dt = str(bars[-1][0])[:10]
                 chg = (c / p - 1.0) * 100.0 if p > 0 else 0.0
                 rows.append((name, dt, c, chg))
@@ -127,7 +128,17 @@ def fetch_indices():
     return rows
 
 
-def fetch_etf_quote(ticker: str):
+def parse_num(s: str):
+    s = (s or "").replace(",", "").replace("%", "").strip()
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def fetch_etf_full(ticker: str):
+    """Fetch quote + official holdings table (date, symbol, name, weight%, shares)."""
+    quote = None
     for suf in (".OQ", ".N", ".AM", ".PS"):
         sym = f"us{ticker}{suf}"
         try:
@@ -136,82 +147,136 @@ def fetch_etf_quote(ticker: str):
             inner = (j.get("data") or {}).get(sym) or {}
             bars = inner.get("qfqday") or inner.get("day") or []
             if len(bars) >= 2:
-                c = float(bars[-1][2])
-                p = float(bars[-2][2])
-                dt = str(bars[-1][0])[:10]
+                c, p = float(bars[-1][2]), float(bars[-2][2])
                 chg1 = (c / p - 1.0) * 100.0 if p > 0 else 0.0
                 chg20 = (c / float(bars[-21][2]) - 1.0) * 100.0 if len(bars) >= 21 and float(bars[-21][2]) > 0 else None
-                return {"date": dt, "close": c, "chg1": chg1, "chg20": chg20}
+                quote = {"date": str(bars[-1][0])[:10], "close": c, "chg1": chg1, "chg20": chg20}
+                break
         except Exception:
             continue
-    return None
+
+    holdings = {}
+    updated = ""
+    try:
+        eb = http_get(f"https://stockanalysis.com/etf/{ticker.lower()}/holdings/", timeout=12)
+        upd = re.search(r'Last updated:</span>\s*<span[^>]*>([^<]+)<', eb)
+        updated = upd.group(1).strip() if upd else ""
+        for tr in re.findall(r'<tr[^>]*>.*?</tr>', eb, re.S):
+            tds = [re.sub(r'<[^>]+>', '', td).strip() for td in re.findall(r'<td[^>]*>(.*?)</td>', tr, re.S)]
+            if len(tds) >= 5 and tds[0].isdigit():
+                sym, name, wt_s, sh_s = tds[1], tds[2], tds[3], tds[4]
+                up_name = name.upper()
+                if sym == "n/a" and any(k in up_name for k in ("FWD", "CASH", "TREASURY", "SWAP", "MARGIN", "USD", "MONEY MARKET", "OTHER ASSETS", "DOLLARS")):
+                    continue
+                wt = parse_num(wt_s)
+                sh = parse_num(sh_s)
+                key = sym if (sym and sym != "n/a") else name[:24]
+                holdings[key] = {"sym": sym, "name": name, "weight": wt, "shares": sh}
+    except Exception:
+        pass
+
+    return {"quote": quote, "updated": updated, "holdings": holdings}
 
 
-def fetch_substack(author_tuple):
+def diff_etf_holdings(prev_h: dict, cur_h: dict):
+    """Detect real rebalancing: new entries, exits, and share-count changes >= 3% (or weight diff >= 0.4%)."""
+    if not prev_h:
+        return None  # First baseline day
+    adds, cuts, news, exits = [], [], [], []
+    for k, cur in cur_h.items():
+        if k not in prev_h:
+            if (cur.get("weight") or 0) >= 0.5:
+                news.append((cur.get("weight") or 0, f"🟢新进 {k}({cur['name'][:14]}) {cur['weight']:.2f}%"))
+        else:
+            pr = prev_h[k]
+            sh0, sh1 = pr.get("shares"), cur.get("shares")
+            w0, w1 = pr.get("weight") or 0, cur.get("weight") or 0
+            if sh0 and sh1 and sh0 > 0:
+                sh_chg = (sh1 / sh0 - 1.0) * 100.0
+                if sh_chg >= 3.0:
+                    adds.append((abs(sh_chg), f"📈加仓 {k} 股数{sh_chg:+.1f}% (权重{w0:.2f}%→{w1:.2f}%)"))
+                elif sh_chg <= -3.0:
+                    cuts.append((abs(sh_chg), f"📉减仓 {k} 股数{sh_chg:+.1f}% (权重{w0:.2f}%→{w1:.2f}%)"))
+            elif abs(w1 - w0) >= 0.5:
+                if w1 > w0:
+                    adds.append((w1 - w0, f"📈增重 {k} ({w0:.2f}%→{w1:.2f}%)"))
+                else:
+                    cuts.append((w0 - w1, f"📉减重 {k} ({w0:.2f}%→{w1:.2f}%)"))
+    for k, pr in prev_h.items():
+        if k not in cur_h and (pr.get("weight") or 0) >= 0.8:
+            exits.append((pr.get("weight") or 0, f"🔴退出前排/清仓 {k} (原{pr['weight']:.2f}%)"))
+
+    news.sort(reverse=True); exits.sort(reverse=True); adds.sort(reverse=True); cuts.sort(reverse=True)
+    changes = [x[1] for x in news[:3] + exits[:3] + adds[:3] + cuts[:3]]
+    return changes
+
+
+def fetch_substack(author_tuple, now_ts):
     name, home, feed = author_tuple
     try:
         xml_txt = http_get(feed, timeout=12)
         root = ET.fromstring(xml_txt)
         item = root.find(".//item")
         if item is None:
-            return {"name": name, "home": home, "ok": False, "status": "RSS 暂无条目"}
+            return {"name": name, "home": home, "ok": False, "recent": False, "age_days": 999, "date": "无条目"}
         title = (item.findtext("title") or "").strip()
         link = (item.findtext("link") or home).strip()
         pub_raw = (item.findtext("pubDate") or "").strip()
-        desc = clean_html_text(item.findtext("description") or "", 150)
+        desc = clean_html_text(item.findtext("description") or "", 140)
         dt_obj = None
         if pub_raw:
             try:
                 dt_obj = email.utils.parsedate_to_datetime(pub_raw)
             except Exception:
                 dt_obj = None
-        dt_str = dt_obj.strftime("%Y-%m-%d") if dt_obj else "日期未知"
+        dt_str = dt_obj.strftime("%Y-%m-%d") if dt_obj else "未知"
         ts = dt_obj.timestamp() if dt_obj else 0
-        return {"name": name, "home": home, "ok": True, "title": title, "link": link, "date": dt_str, "ts": ts, "desc": desc}
+        age_days = (now_ts - ts) / 86400.0 if ts > 0 else 999
+        return {
+            "name": name, "home": home, "ok": True, "recent": age_days <= 14.0,
+            "age_days": age_days, "title": title, "link": link, "date": dt_str, "ts": ts, "desc": desc,
+        }
     except Exception:
-        return {"name": name, "home": home, "ok": False, "ts": 0, "status": "订阅源受限/请点击专栏主页查阅"}
+        return {"name": name, "home": home, "ok": False, "recent": False, "age_days": 999, "ts": 0, "date": "订阅受限"}
 
 
-def fetch_youtube(creator_tuple):
+def fetch_youtube(creator_tuple, now_ts):
     name, handle_url = creator_tuple
     try:
         page = http_get(handle_url, timeout=12)
         m = re.search(r'"channelId":"(UC[\w-]{20,})"', page) or re.search(r'channel_id=(UC[\w-]{20,})', page)
         if not m:
-            return {"name": name, "home": handle_url, "ok": False, "ts": 0, "status": "暂未解析到频道订阅源，请直达主页"}
+            return {"name": name, "home": handle_url, "ok": False, "recent": False, "ts": 0, "last_date": "未解析"}
         cid = m.group(1)
-        feed_url = f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}"
-        xml_txt = http_get(feed_url, timeout=12)
+        xml_txt = http_get(f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}", timeout=12)
         ns = {"a": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015"}
         root = ET.fromstring(xml_txt)
-        entries = root.findall("a:entry", ns)[:2]
-        if not entries:
-            return {"name": name, "home": handle_url, "ok": False, "ts": 0, "status": "近期无公开视频"}
-        vids = []
-        latest_ts = 0
+        entries = root.findall("a:entry", ns)[:3]
+        recent_vids = []
+        latest_ts, latest_dt = 0, "无"
         for e in entries:
             title = (e.findtext("a:title", default="", namespaces=ns) or "").strip()
             vid = (e.findtext("yt:videoId", default="", namespaces=ns) or "").strip()
             pub = (e.findtext("a:published", default="", namespaces=ns) or "").strip()[:10]
             try:
-                t = datetime.datetime.strptime(pub, "%Y-%m-%d").timestamp()
-                latest_ts = max(latest_ts, t)
+                t = datetime.datetime.strptime(pub, "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc).timestamp()
             except Exception:
-                pass
-            vurl = f"https://www.youtube.com/watch?v={vid}" if vid else handle_url
-            vids.append((pub, title, vurl))
-        return {"name": name, "home": handle_url, "ok": True, "ts": latest_ts, "videos": vids}
+                t = 0
+            if t > latest_ts:
+                latest_ts, latest_dt = t, pub
+            if t > 0 and (now_ts - t) <= 14.0 * 86400.0:
+                vurl = f"https://www.youtube.com/watch?v={vid}" if vid else handle_url
+                recent_vids.append((pub, title, vurl))
+        return {"name": name, "home": handle_url, "ok": True, "recent": bool(recent_vids), "ts": latest_ts, "last_date": latest_dt, "videos": recent_vids[:2]}
     except Exception:
-        return {"name": name, "home": handle_url, "ok": False, "ts": 0, "status": "抓取超时，请点击频道主页查看"}
+        return {"name": name, "home": handle_url, "ok": False, "recent": False, "ts": 0, "last_date": "抓取超时"}
 
 
 def fetch_hk_buyback_news():
-    # Google News RSS strictly filtering out prohibited sources
     url = "https://news.google.com/rss/search?q=%E6%B8%AF%E8%82%A1+%E5%9B%9E%E8%B4%AD+%E6%B8%AF%E5%85%83+when:3d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
     items = []
     try:
-        xml_txt = http_get(url, timeout=12)
-        root = ET.fromstring(xml_txt)
+        root = ET.fromstring(http_get(url, timeout=12))
         for it in root.findall(".//item"):
             title = (it.findtext("title") or "").strip()
             link = (it.findtext("link") or "").strip()
@@ -224,7 +289,7 @@ def fetch_hk_buyback_news():
             except Exception:
                 pass
             items.append((dt_str, title, link))
-            if len(items) >= 8:
+            if len(items) >= 7:
                 break
     except Exception:
         pass
@@ -238,7 +303,12 @@ def fmt_pct(v):
     return f'<span style="color:{col};font-weight:700;">{v:+.2f}%</span>'
 
 
-def build_email_html(snap, indices, substacks, etf_quotes, youtubes, hk_news, now_cst):
+def fmt_score(s):
+    col = "#166534" if s >= 50 else ("#0369a1" if s >= 15 else "#dc2626")
+    return f'<strong style="color:{col};">{"+" if s > 0 else ""}{s}分</strong>'
+
+
+def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk_news, now_cst):
     date_cn = now_cst.strftime("%Y年%m月%d日")
     date_iso = now_cst.strftime("%Y-%m-%d")
     mkt = snap.get("market_summary", {})
@@ -249,90 +319,134 @@ def build_email_html(snap, indices, substacks, etf_quotes, youtubes, hk_news, no
 
     idx_rows = "".join(
         f'<tr style="background-color:{"#ffffff" if i%2==0 else "#f8fafc"};">'
-        f'<td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;"><strong>{html.escape(n)}</strong></td>'
-        f'<td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;color:#64748b;">{dt}</td>'
-        f'<td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;font-weight:700;">{c:,.2f}</td>'
-        f'<td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;">{fmt_pct(chg)}</td></tr>'
+        f'<td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;"><strong>{html.escape(n)}</strong></td>'
+        f'<td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;color:#64748b;">{dt}</td>'
+        f'<td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;font-weight:700;">{c:,.2f}</td>'
+        f'<td style="padding:5px 8px;border-bottom:1px solid #e2e8f0;">{fmt_pct(chg)}</td></tr>'
         for i, (n, dt, c, chg) in enumerate(indices)
     ) or '<tr><td colspan="4" style="padding:8px;color:#64748b;">暂未拉取到指数实时快照</td></tr>'
 
-    def render_stock_lines(arr, mode):
-        out = []
-        for i, r in enumerate(arr[:10], 1):
-            ind = f" — {html.escape(r['industry'])}" if r.get("industry") else ""
-            if mode == "buy":
-                extra = f"<strong>{r['score']}分</strong> <span style='color:#64748b;'>(估{r['score_val']}/位{r['score_pos']}/筹{r['score_chip']})</span>｜52周{r['pos_52w']}%｜UD <strong>{r['ud_vol_ratio']}x</strong>"
-            elif mode == "sell":
-                c20 = f"{r['chg_20d']:+.1f}%" if r.get("chg_20d") is not None else "—"
-                extra = f"<strong>{r['score']}分</strong> <span style='color:#64748b;'>(估{r['score_val']}/位{r['score_pos']}/筹{r['score_chip']})</span>｜20日<strong>{c20}</strong>｜RSI {r['rsi14']}"
-            else:
-                vr = f"｜量比{r['vol_ratio']}x" if r.get("vol_ratio", 0) >= 1.8 else ""
-                extra = f"{fmt_pct(r['chg_1d'])} ({r['close']}{vr}｜{r['score']}分)"
-            out.append(
-                f'<div style="margin-bottom:4px;">{i}. {slink(r["code"], r["name"] + " (" + r["code"] + ")")} '
-                f'<span style="color:#64748b;font-size:11px;">[{r["market"]}]</span> {extra}<span style="color:#475569;font-size:11.3px;">{ind}</span></div>'
-            )
-        return "".join(out) or '<div style="color:#64748b;">暂无触发标的</div>'
+    # High-score buy list (0 base score, EV/EBIT + 5Y percentile + Shareholder Yield)
+    buy_lines = []
+    for i, r in enumerate(snap.get("buy_signals", [])[:10], 1):
+        eb_txt = f"EV/EBIT <strong>{r['evebit']:.1f}x</strong>" + (f"(5年{r['evebit_pct']:.0f}%分位)" if r.get("evebit_pct") is not None else "") if r.get("evebit") is not None else ""
+        sh_txt = f"股东回报 <strong>{r['shareholder_yield']:+.1f}%</strong>" if r.get("shareholder_yield") is not None else ""
+        pb_txt = f"PB {r['pb']:.2f}x" + (f"({r['pb_pct']:.0f}%分位)" if r.get("pb_pct") is not None else "") if r.get("pb") is not None else ""
+        metrics = " · ".join(x for x in [eb_txt, sh_txt, pb_txt, f"UD {r['ud_vol_ratio']}x"] if x)
+        ind = f" — {html.escape(r['industry'])}" if r.get("industry") else ""
+        buy_lines.append(
+            f'<div style="margin-bottom:5px;">{i}. {slink(r["code"], r["name"] + " (" + r["code"] + ")")} '
+            f'<span style="color:#64748b;font-size:11px;">[{r["market"]}]</span> {fmt_score(r["score"])}<br>'
+            f'<span style="font-size:11.2px;color:#334155;">{metrics}{ind}</span></div>'
+        )
+    buy_html = "".join(buy_lines) or '<div style="color:#64748b;">今日无达到高分共振门槛的标的</div>'
+
+    # Classic Top / Exit Breakdown Alerts
+    exit_lines = []
+    for i, r in enumerate(snap.get("sell_alerts", [])[:10], 1):
+        tags_html = " ".join(
+            f'<span style="background-color:#fee2e2;color:#991b1b;padding:1px 5px;border-radius:4px;font-size:10.8px;font-weight:700;">{html.escape(t)}</span>'
+            for t in (r.get("exit_tags") or ["⚠️ 高位过热"])[:2]
+        )
+        c20 = f"{r['chg_20d']:+.1f}%" if r.get("chg_20d") is not None else "—"
+        ind = f" — {html.escape(r['industry'])}" if r.get("industry") else ""
+        exit_lines.append(
+            f'<div style="margin-bottom:6px;">{i}. {slink(r["code"], r["name"] + " (" + r["code"] + ")")} '
+            f'<span style="color:#64748b;font-size:11px;">[{r["market"]}]</span> {fmt_score(r["score"])} ({fmt_pct(r["chg_1d"])}｜20日{c20})<br>'
+            f'{tags_html}<span style="font-size:11px;color:#64748b;">{ind}</span></div>'
+        )
+    exit_html = "".join(exit_lines) or '<div style="color:#64748b;">今日无触发经典高位逃顶/破位图形的标的</div>'
+
+    def render_movers(arr):
+        return "".join(
+            f'<div style="margin-bottom:3.5px;">{i}. {slink(r["code"], r["name"] + " (" + r["code"] + ")")} '
+            f'<span style="color:#64748b;font-size:10.8px;">[{r["market"]}]</span> {fmt_pct(r["chg_1d"])} '
+            f'({r["close"]}｜{fmt_score(r["score"])})'
+            f'<span style="color:#64748b;font-size:11px;">{" — "+html.escape(r["industry"]) if r.get("industry") else ""}</span></div>'
+            for i, r in enumerate(arr[:8], 1)
+        ) or '<div style="color:#64748b;">暂无</div>'
 
     vol_lines = "；".join(
-        f'{slink(r["code"], r["name"])}（{r["market"]}，量比 <strong>{r["vol_ratio"]}x</strong>，{fmt_pct(r["chg_1d"])}，UD {r["ud_vol_ratio"]}x）'
+        f'{slink(r["code"], r["name"])}（{r["market"]}，量比 <strong>{r["vol_ratio"]}x</strong>，{fmt_pct(r["chg_1d"])}，{fmt_score(r["score"])}）'
         for r in snap.get("volume_surges", [])[:8]
     ) or "今日无显著放量（量比≥1.8x）正股"
 
     hk_news_html = "".join(
         f'<li style="margin-bottom:4px;"><span style="color:#64748b;">[{dt}]</span> <a href="{html.escape(lk)}" style="color:#0f766e;text-decoration:none;">{html.escape(tt)}</a></li>'
         for dt, tt, lk in hk_news
-    ) or '<li>暂未抓取到近 3 日港股回购快讯，请直接查阅 <a href="https://www1.hkexnews.hk/search/titlesearch.xhtml?lang=zh" style="color:#0f766e;">港交所披露易《翌日披露报表》</a>。</li>'
+    ) or '<li>暂未抓取到近 3 日港股回购快讯，请直查 <a href="https://www1.hkexnews.hk/search/titlesearch.xhtml?lang=zh" style="color:#0f766e;">港交所披露易《翌日披露报表》</a>。</li>'
 
-    substacks_sorted = sorted(substacks, key=lambda x: x.get("ts", 0), reverse=True)
-    sub_rows = []
-    for i, s in enumerate(substacks_sorted, 1):
-        bg = "#faf5ff" if i <= 3 and s.get("ok") else ("#ffffff" if i % 2 == 0 else "#f8fafc")
-        if s.get("ok"):
-            body = (
-                f'<strong><a href="{html.escape(s["link"])}" style="color:#5b21b6;">{html.escape(s["title"])}</a></strong>'
-                f'<div style="color:#475569;font-size:11.6px;margin-top:2px;">{html.escape(s["desc"])}</div>'
-            )
-            dt_tag = f'<span style="color:#059669;font-weight:600;">{s["date"]}</span>'
-        else:
-            body = f'<a href="{html.escape(s["home"])}" style="color:#5b21b6;">{html.escape(s.get("status", "请直达主页"))}</a>'
-            dt_tag = '<span style="color:#94a3b8;">待核查</span>'
-        sub_rows.append(
-            f'<tr style="background-color:{bg};"><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top;width:24%;"><strong>{i}. {html.escape(s["name"])}</strong><br>{dt_tag}</td>'
-            f'<td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top;">{body}</td></tr>'
+    # Substack: ONLY show <= 14 days! Fold stale authors into one clean footer line!
+    recent_subs = sorted([s for s in substacks if s.get("recent")], key=lambda x: x.get("ts", 0), reverse=True)
+    stale_subs = [s for s in substacks if not s.get("recent")]
+    if recent_subs:
+        sub_rows = "".join(
+            f'<tr style="background-color:{"#faf5ff" if i<=2 else ("#ffffff" if i%2==0 else "#f8fafc")};">'
+            f'<td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top;width:24%;"><strong>{html.escape(s["name"])}</strong><br><span style="color:#059669;font-weight:700;">{s["date"]}</span></td>'
+            f'<td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top;"><strong><a href="{html.escape(s["link"])}" style="color:#5b21b6;">{html.escape(s["title"])}</a></strong>'
+            f'<div style="color:#475569;font-size:11.5px;margin-top:2px;">{html.escape(s["desc"])}</div></td></tr>'
+            for i, s in enumerate(recent_subs, 1)
         )
+        sub_table = f'<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:12px;margin-bottom:8px;border:1px solid #e2e8f0;"><tbody>{sub_rows}</tbody></table>'
+    else:
+        sub_table = '<p style="font-size:12px;color:#64748b;margin:0 0 8px 0;">近 14 天内 10 位关注作者暂无公开新文章。</p>'
+    stale_sub_note = (
+        '<div style="font-size:11.3px;color:#94a3b8;margin-bottom:16px;">已自动折叠近 14 天无更新作者：'
+        + "、".join(f'<a href="{html.escape(s["home"])}" style="color:#94a3b8;">{html.escape(s["name"].split(" (")[0])}</a>({s["date"]})' for s in stale_subs)
+        + "</div>"
+    ) if stale_subs else ""
 
+    # Active ETFs: Highlight REAL rebalancing diffs first, then top holdings briefly!
     etf_rows = []
-    for i, (tk, fname, mgr, url, desc) in enumerate(ACTIVE_ETFS):
-        q = etf_quotes.get(tk)
-        if q:
-            qtxt = f'<strong>${q["close"]:.2f}</strong> ({fmt_pct(q["chg1"])})<br><span style="color:#64748b;font-size:11px;">20日 {fmt_pct(q["chg20"])} · {q["date"]}</span>'
+    for i, (tk, fname, mgr, url) in enumerate(ACTIVE_ETFS):
+        ed = etf_data.get(tk) or {}
+        q = ed.get("quote")
+        upd = ed.get("updated") or "待更新"
+        hdict = ed.get("holdings") or {}
+        diff = etf_diffs.get(tk)
+
+        qtxt = f'<strong>${q["close"]:.2f}</strong> ({fmt_pct(q["chg1"])})<br><span style="color:#64748b;font-size:10.8px;">20日 {fmt_pct(q["chg20"])}</span>' if q else '<span style="color:#94a3b8;">—</span>'
+
+        if diff is None:
+            rebal_html = '<span style="color:#0369a1;font-weight:600;">📌 今日首次建立精确股数基准，明日起自动报出每笔显著增减仓/新进/清仓</span>'
+        elif len(diff) == 0:
+            rebal_html = '<span style="color:#64748b;">与上一快照对比：暂无显著调仓（单只股数变动均 &lt;3%）</span>'
         else:
-            qtxt = '<span style="color:#94a3b8;">行情暂未返回</span>'
+            rebal_html = "<strong style='color:#b45309;'>🔥 检测到调仓变动：</strong>" + " ｜ ".join(html.escape(x) for x in diff)
+
+        top4 = sorted(hdict.values(), key=lambda x: x.get("weight") or 0, reverse=True)[:4]
+        top4_txt = "、".join(f"{x['sym'] if x['sym']!='n/a' else x['name'][:10]}({x['weight']:.1f}%)" for x in top4 if x.get("weight")) if top4 else "请查阅官网最新持仓"
+
         etf_rows.append(
-            f'<tr style="background-color:{"#ffffff" if i%2==0 else "#f8fafc"};">'
-            f'<td style="padding:6px 7px;border-bottom:1px solid #e2e8f0;vertical-align:top;width:16%;"><strong>{tk}</strong><br><span style="color:#64748b;font-size:10.8px;">{html.escape(mgr)}</span><br><a href="{url}" style="color:#0369a1;font-size:10.8px;">官网</a></td>'
-            f'<td style="padding:6px 7px;border-bottom:1px solid #e2e8f0;vertical-align:top;width:20%;">{qtxt}</td>'
-            f'<td style="padding:6px 7px;border-bottom:1px solid #e2e8f0;vertical-align:top;">{html.escape(fname)} — {html.escape(desc)}（注：不公开每日逐笔交易明细）</td></tr>'
+            f'<tr style="background-color:{"#fffbeb" if (diff and len(diff)>0) else ("#ffffff" if i%2==0 else "#f8fafc")};">'
+            f'<td style="padding:6px 7px;border-bottom:1px solid #e2e8f0;vertical-align:top;width:15%;"><strong>{tk}</strong><br><span style="color:#64748b;font-size:10.5px;">{html.escape(mgr)}</span><br><a href="{url}" style="color:#0369a1;font-size:10.5px;">官网</a></td>'
+            f'<td style="padding:6px 7px;border-bottom:1px solid #e2e8f0;vertical-align:top;width:18%;">{qtxt}<br><span style="color:#94a3b8;font-size:10.3px;">披露:{html.escape(upd)}</span></td>'
+            f'<td style="padding:6px 7px;border-bottom:1px solid #e2e8f0;vertical-align:top;"><div>{rebal_html}</div>'
+            f'<div style="color:#64748b;font-size:11.1px;margin-top:2px;">当前前排持仓：{html.escape(top4_txt)}</div></td></tr>'
         )
 
-    yt_sorted = sorted(youtubes, key=lambda x: x.get("ts", 0), reverse=True)
-    yt_rows = []
-    for i, y in enumerate(yt_sorted, 1):
-        bg = "#fff5f5" if i <= 3 and y.get("ok") else ("#ffffff" if i % 2 == 0 else "#f8fafc")
-        if y.get("ok"):
-            vhtml = "<br>".join(
-                f'<span style="color:#64748b;">[{pub}]</span> <a href="{html.escape(vurl)}" style="color:#b91c1c;font-weight:600;text-decoration:none;">{html.escape(title)}</a>'
-                for pub, title, vurl in y["videos"]
-            )
-        else:
-            vhtml = f'<a href="{html.escape(y["home"])}" style="color:#b91c1c;">{html.escape(y.get("status", "点击直达频道主页"))}</a>'
-        yt_rows.append(
-            f'<tr style="background-color:{bg};"><td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top;width:22%;"><strong>{i}. {html.escape(y["name"])}</strong><br><a href="{html.escape(y["home"])}" style="color:#b91c1c;font-size:11px;">频道主页</a></td>'
-            f'<td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top;">{vhtml}</td></tr>'
+    # YouTube: ONLY expand <= 14 days! Fold stale creators!
+    recent_yts = sorted([y for y in youtubes if y.get("recent")], key=lambda x: x.get("ts", 0), reverse=True)
+    stale_yts = [y for y in youtubes if not y.get("recent")]
+    if recent_yts:
+        yt_rows = "".join(
+            f'<tr style="background-color:{"#fff5f5" if i<=2 else ("#ffffff" if i%2==0 else "#f8fafc")};">'
+            f'<td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top;width:22%;"><strong>{html.escape(y["name"])}</strong><br><a href="{html.escape(y["home"])}" style="color:#b91c1c;font-size:11px;">频道主页</a></td>'
+            f'<td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top;">'
+            + "<br>".join(f'<span style="color:#64748b;">[{pub}]</span> <a href="{html.escape(vurl)}" style="color:#b91c1c;font-weight:600;text-decoration:none;">{html.escape(title)}</a>' for pub, title, vurl in y["videos"])
+            + "</td></tr>"
+            for i, y in enumerate(recent_yts, 1)
         )
+        yt_table = f'<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:12px;margin-bottom:8px;border:1px solid #e2e8f0;"><tbody>{yt_rows}</tbody></table>'
+    else:
+        yt_table = '<p style="font-size:12px;color:#64748b;margin:0 0 8px 0;">近 14 天内暂无公开新视频。</p>'
+    stale_yt_note = (
+        '<div style="font-size:11.3px;color:#94a3b8;margin-bottom:8px;">已自动折叠近 14 天无更新频道：'
+        + "、".join(f'<a href="{html.escape(y["home"])}" style="color:#94a3b8;">{html.escape(y["name"])}</a>(最近 {y["last_date"]})' for y in stale_yts)
+        + "</div>"
+    ) if stale_yts else ""
 
-    body = f"""<!DOCTYPE html>
+    return f"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>投资每日简报 · {date_cn}</title></head>
@@ -341,87 +455,81 @@ def build_email_html(snap, indices, substacks, etf_quotes, youtubes, hk_news, no
 <tr><td align="center">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:820px;background-color:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
 <tr>
-<td style="background-color:#0f172a;padding:24px 26px 20px 26px;color:#ffffff;">
-<div style="font-size:11.5px;letter-spacing:1.3px;color:#94a3b8;margin-bottom:5px;">CLOUD DAILY INVESTMENT BRIEFING · {date_iso}</div>
-<h1 style="margin:0 0 8px 0;font-size:22px;font-weight:700;color:#ffffff;">投资每日简报 · {date_cn}（云端全自动版）</h1>
-<p style="margin:0;font-size:12.6px;color:#cbd5e1;">350+ 自选股全扫描（全球公网直达 K 线柱状图） · 港股回购快讯 · 10位 Substack · 10只主动 ETF · 9位 YouTube</p>
-<div style="margin-top:12px;padding-top:10px;border-top:1px solid #334155;font-size:12px;color:#94a3b8;">
-刷新时间：{html.escape(snap.get("generated_at", date_iso))} ｜ 实时扫描 <strong>{snap.get("fetched_count", 0)}</strong> 个标的（{snap.get("equity_count", 0)} 只正股 + {snap.get("etf_count", 0)} 只 ETF）<br>
-🌐 <a href="{PUBLIC_URL}" style="color:#60a5fa;font-weight:700;">打开公网 350+ 股 K 线与成交量柱状图总面板（手机/电脑均可用）</a> ｜ 📖 <a href="{PUBLIC_URL}#rules" style="color:#93c5fd;font-weight:700;">查看评分公式与看图规则说明书</a>
+<td style="background-color:#0f172a;padding:22px 26px 18px 26px;color:#ffffff;">
+<div style="font-size:11.2px;letter-spacing:1.3px;color:#94a3b8;margin-bottom:5px;">CLOUD DAILY INVESTMENT BRIEFING V2 · {date_iso}</div>
+<h1 style="margin:0 0 7px 0;font-size:21px;font-weight:700;color:#ffffff;">投资每日简报 · {date_cn}（0基础分 + 历史分位/EV-EBIT/股东回报 + 高位逃顶预警）</h1>
+<p style="margin:0;font-size:12.4px;color:#cbd5e1;">仅保留近 14 天新更新 · 主动 ETF 真实调仓对比 · 352 股全扫描直达公网 K 线柱状图</p>
+<div style="margin-top:11px;padding-top:9px;border-top:1px solid #334155;font-size:11.8px;color:#94a3b8;">
+刷新时间：{html.escape(snap.get("generated_at", date_iso))} ｜ 已覆盖 <strong>{snap.get("fundamentals_covered", 0)}/{snap.get("equity_count", 0)}</strong> 只正股 5 年历史估值/EV-EBIT/股东回报<br>
+🌐 <a href="{PUBLIC_URL}" style="color:#60a5fa;font-weight:700;">打开 352 股公网交互 K 线柱状图面板</a> ｜ 📖 <a href="{PUBLIC_URL}#rules" style="color:#93c5fd;font-weight:700;">查看 0 基础分公式与 6 大逃顶图形说明</a>
 </div>
 </td>
 </tr>
-<tr><td style="padding:22px 26px;">
+<tr><td style="padding:20px 26px;">
 
-<h2 style="margin:0 0 10px 0;padding-bottom:6px;border-bottom:2px solid #1d4ed8;font-size:17px;color:#0f172a;">一、300+ 自选股全扫描与跨市场行情（点任意公司名直达公网 K 线图）</h2>
-<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:12px;margin-bottom:12px;border:1px solid #e2e8f0;">
+<h2 style="margin:0 0 10px 0;padding-bottom:6px;border-bottom:2px solid #1d4ed8;font-size:16.8px;color:#0f172a;">一、350+ 自选股 0 基础分扫描 &amp; 高位逃顶图形警报</h2>
+<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.9px;margin-bottom:10px;border:1px solid #e2e8f0;">
 <thead><tr style="background-color:#eff6ff;color:#1e3a8a;text-align:left;">
-<th style="padding:6px 8px;border-bottom:1px solid #cbd5e1;">主要指数</th>
-<th style="padding:6px 8px;border-bottom:1px solid #cbd5e1;">最新交易日</th>
-<th style="padding:6px 8px;border-bottom:1px solid #cbd5e1;">最新点位</th>
-<th style="padding:6px 8px;border-bottom:1px solid #cbd5e1;">日涨跌幅</th>
+<th style="padding:5px 8px;border-bottom:1px solid #cbd5e1;">主要指数</th>
+<th style="padding:5px 8px;border-bottom:1px solid #cbd5e1;">交易日</th>
+<th style="padding:5px 8px;border-bottom:1px solid #cbd5e1;">最新点位</th>
+<th style="padding:5px 8px;border-bottom:1px solid #cbd5e1;">日涨跌</th>
 </tr></thead>
 <tbody>{idx_rows}</tbody>
 </table>
 
-<div style="background-color:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:9px 12px;margin-bottom:12px;font-size:12px;color:#1e3a8a;">
+<div style="background-color:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:8px 12px;margin-bottom:12px;font-size:11.9px;color:#1e3a8a;">
 <strong>📊 五大市场自选正股广度：</strong>{mkt_line}<br>
-<span style="font-size:11.4px;color:#2563eb;">💡 手机或电脑点击下方任意蓝色公司名，均可直接跳转至公网页面查看该股 <strong>120日 K 线 + 成交量红绿柱状图 + 逐分拆解</strong>。</span>
+<span style="font-size:11.2px;color:#2563eb;">💡 评分已彻底删除基础分（0 起步，负分=危险，高分=历史低估+高股东回报+吸筹）；点击任意公司名直达公网 K 线图与 M 头颈线/破位标注。</span>
 </div>
 
 <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.8px;margin-bottom:12px;border:1px solid #e2e8f0;">
 <thead><tr>
-<th style="padding:6px 8px;background-color:#ecfdf5;color:#065f46;border-bottom:1px solid #a7f3d0;text-align:left;width:50%;">🎯 价值+看图高分关注（低位+低估值+大资金吸筹）</th>
-<th style="padding:6px 8px;background-color:#fff7ed;color:#9a3412;border-bottom:1px solid #fed7aa;text-align:left;width:50%;">⚠️ 高位过热 / 短期涨太多警惕</th>
+<th style="padding:6px 8px;background-color:#ecfdf5;color:#065f46;border-bottom:1px solid #a7f3d0;text-align:left;width:50%;">🎯 高分买点关注（历史低位 EV/EBIT + 高股东回报 + 吸筹）</th>
+<th style="padding:6px 8px;background-color:#fef2f2;color:#991b1b;border-bottom:1px solid #fecaca;text-align:left;width:50%;">🚨 高位逃顶 / 跑路图形预警（双顶破位 / 二次破位 / 主力派发）</th>
 </tr></thead>
 <tbody><tr>
-<td style="padding:7px 8px;vertical-align:top;border-right:1px solid #e2e8f0;">{render_stock_lines(snap.get("buy_signals", []), "buy")}</td>
-<td style="padding:7px 8px;vertical-align:top;">{render_stock_lines(snap.get("sell_alerts", []), "sell")}</td>
+<td style="padding:7px 8px;vertical-align:top;border-right:1px solid #e2e8f0;">{buy_html}</td>
+<td style="padding:7px 8px;vertical-align:top;">{exit_html}</td>
 </tr></tbody>
 </table>
 
-<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.8px;margin-bottom:10px;border:1px solid #e2e8f0;">
+<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.7px;margin-bottom:10px;border:1px solid #e2e8f0;">
 <thead><tr>
-<th style="padding:6px 8px;background-color:#f0fdf4;color:#166534;border-bottom:1px solid #bbf7d0;text-align:left;width:50%;">📈 全自选正股涨幅 Top 10</th>
-<th style="padding:6px 8px;background-color:#fef2f2;color:#991b1b;border-bottom:1px solid #fecaca;text-align:left;width:50%;">📉 全自选正股跌幅 Top 10</th>
+<th style="padding:5px 8px;background-color:#f0fdf4;color:#166534;border-bottom:1px solid #bbf7d0;text-align:left;width:50%;">📈 全自选正股涨幅 Top 8</th>
+<th style="padding:5px 8px;background-color:#fef2f2;color:#991b1b;border-bottom:1px solid #fecaca;text-align:left;width:50%;">📉 全自选正股跌幅 Top 8</th>
 </tr></thead>
 <tbody><tr>
-<td style="padding:7px 8px;vertical-align:top;border-right:1px solid #e2e8f0;">{render_stock_lines(snap.get("top_gainers_equities", []), "chg")}</td>
-<td style="padding:7px 8px;vertical-align:top;">{render_stock_lines(snap.get("top_losers_equities", []), "chg")}</td>
+<td style="padding:6px 8px;vertical-align:top;border-right:1px solid #e2e8f0;">{render_movers(snap.get("top_gainers_equities", []))}</td>
+<td style="padding:6px 8px;vertical-align:top;">{render_movers(snap.get("top_losers_equities", []))}</td>
 </tr></tbody>
 </table>
 
-<div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:7px;padding:9px 12px;margin-bottom:18px;font-size:11.9px;color:#334155;">
+<div style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:7px;padding:8px 12px;margin-bottom:18px;font-size:11.8px;color:#334155;">
 <strong>🔥 今日放量异动（量比 ≥ 1.8x）：</strong>{vol_lines}
 </div>
 
-<h2 style="margin:20px 0 10px 0;padding-bottom:6px;border-bottom:2px solid #0f766e;font-size:17px;color:#0f172a;">二、港股全市场回购最新动态与公告直达</h2>
-<p style="margin:0 0 8px 0;font-size:12px;color:#475569;">以下为近 3 日港股回购实时权威快讯（严格排除违规来源），完整逐日股数与注销/库存股明细可直查 <a href="https://www1.hkexnews.hk/search/titlesearch.xhtml?lang=zh" style="color:#0f766e;font-weight:700;">港交所披露易《翌日披露报表》</a>：</p>
-<ul style="margin:0 0 18px 0;padding-left:18px;font-size:12.1px;color:#334155;">{hk_news_html}</ul>
+<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #0f766e;font-size:16.8px;color:#0f172a;">二、港股回购近 3 日快讯与披露易直达</h2>
+<ul style="margin:0 0 16px 0;padding-left:18px;font-size:12px;color:#334155;">{hk_news_html}</ul>
 
-<h2 style="margin:20px 0 10px 0;padding-bottom:6px;border-bottom:2px solid #7c3aed;font-size:17px;color:#0f172a;">三、Substack 投资人最新观点（固定 10 位，按最新发文自动排序）</h2>
-<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:12px;margin-bottom:18px;border:1px solid #e2e8f0;">
-<tbody>{"".join(sub_rows)}</tbody>
-</table>
+<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #7c3aed;font-size:16.8px;color:#0f172a;">三、Substack 投资人最新文章（仅展示近 14 天新更新）</h2>
+{sub_table}{stale_sub_note}
 
-<h2 style="margin:20px 0 10px 0;padding-bottom:6px;border-bottom:2px solid #0369a1;font-size:17px;color:#0f172a;">四、主动股票 ETF 近期动向（固定 10 只美股主动 ETF，AUM ≤ 5 亿美元）</h2>
-<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.9px;margin-bottom:18px;border:1px solid #e2e8f0;">
+<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #0369a1;font-size:16.8px;color:#0f172a;">四、10 只主动美股 ETF 真实调仓监控（增减仓优先 + 核心持仓）</h2>
+<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.8px;margin-bottom:16px;border:1px solid #e2e8f0;">
 <tbody>{"".join(etf_rows)}</tbody>
 </table>
 
-<h2 style="margin:20px 0 10px 0;padding-bottom:6px;border-bottom:2px solid #dc2626;font-size:17px;color:#0f172a;">五、YouTube 关注博主最新视频速览（固定 9 位，直达真实视频链接）</h2>
-<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:12px;margin-bottom:10px;border:1px solid #e2e8f0;">
-<tbody>{"".join(yt_rows)}</tbody>
-</table>
+<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #dc2626;font-size:16.8px;color:#0f172a;">五、YouTube 关注博主最新视频（仅展示近 14 天新更新）</h2>
+{yt_table}{stale_yt_note}
 
 </td></tr>
-<tr><td style="background-color:#f8fafc;padding:14px 26px;border-top:1px solid #e2e8f0;font-size:11.3px;color:#64748b;">
-<strong>免责声明：</strong>本简报由 GitHub Actions 云端自动采集公开行情与官方订阅源生成，仅供个人投资研究参考，不构成投资建议。所有股票直达链接均指向您的公网交互式看图与评分诊断网站。
+<tr><td style="background-color:#f8fafc;padding:13px 26px;border-top:1px solid #e2e8f0;font-size:11.2px;color:#64748b;">
+<strong>说明：</strong>本简报由 GitHub Actions 云端自动生成，所有估值分位、EV/EBIT、股东回报率与逃顶图形均基于公开财报与行情实时运算，仅供个人研究参考，不构成投资建议。
 </td></tr>
 </table>
 </td></tr></table>
 </body></html>"""
-    return body
 
 
 def send_smtp(subject: str, html_body: str):
@@ -458,32 +566,51 @@ def main() -> int:
         print("ERROR: data/watchlist_latest.json not found.")
         return 1
     snap = json.loads(SNAP_PATH.read_text(encoding="utf-8"))
+    prev_etf_snap = {}
+    if ETF_SNAP_PATH.exists():
+        try:
+            prev_etf_snap = json.loads(ETF_SNAP_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            prev_etf_snap = {}
+
     cst = datetime.timezone(datetime.timedelta(hours=8))
     now_cst = datetime.datetime.now(cst)
+    now_ts = now_cst.timestamp()
 
     with ThreadPoolExecutor(max_workers=12) as ex:
         f_idx = ex.submit(fetch_indices)
         f_hk = ex.submit(fetch_hk_buyback_news)
-        f_subs = [ex.submit(fetch_substack, a) for a in SUBSTACK_AUTHORS]
-        f_etfs = {tk: ex.submit(fetch_etf_quote, tk) for tk, *_ in ACTIVE_ETFS}
-        f_yts = [ex.submit(fetch_youtube, c) for c in YOUTUBE_CREATORS]
+        f_subs = [ex.submit(fetch_substack, a, now_ts) for a in SUBSTACK_AUTHORS]
+        f_etfs = {tk: ex.submit(fetch_etf_full, tk) for tk, *_ in ACTIVE_ETFS}
+        f_yts = [ex.submit(fetch_youtube, c, now_ts) for c in YOUTUBE_CREATORS]
 
         indices = f_idx.result()
         hk_news = f_hk.result()
         substacks = [f.result() for f in f_subs]
-        etf_quotes = {tk: f.result() for tk, f in f_etfs.items()}
+        etf_data = {tk: f.result() for tk, f in f_etfs.items()}
         youtubes = [f.result() for f in f_yts]
 
-    html_body = build_email_html(snap, indices, substacks, etf_quotes, youtubes, hk_news, now_cst)
-    # Hard safety check against prohibited keyword
+    etf_diffs = {}
+    new_etf_snap = {}
+    for tk, *_ in ACTIVE_ETFS:
+        cur_h = (etf_data.get(tk) or {}).get("holdings") or {}
+        prev_h = (prev_etf_snap.get(tk) or {}).get("holdings") or {}
+        etf_diffs[tk] = diff_etf_holdings(prev_h, cur_h)
+        new_etf_snap[tk] = {
+            "updated": (etf_data.get(tk) or {}).get("updated", ""),
+            "saved_date": now_cst.strftime("%Y-%m-%d"),
+            "holdings": cur_h if cur_h else prev_h,
+        }
+    ETF_SNAP_PATH.write_text(json.dumps(new_etf_snap, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+
+    html_body = build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk_news, now_cst)
     if "雪球" in html_body or "xueqiu" in html_body.lower():
         html_body = re.sub(r"雪球|xueqiu", "", html_body, flags=re.I)
 
-    out_preview = REPO_DIR / "data" / "latest_email_preview.html"
-    out_preview.write_text(html_body, encoding="utf-8")
-    print(f"Built cloud email HTML: {len(html_body.encode('utf-8'))/1024:.1f} KB")
+    (DATA_DIR / "latest_email_preview.html").write_text(html_body, encoding="utf-8")
+    print(f"Built cloud email V2 HTML: {len(html_body.encode('utf-8'))/1024:.1f} KB")
 
-    subject = f"投资每日简报 · {now_cst.strftime('%Y年%m月%d日')}（350+自选股公网看图 + 港股回购 + Substack + 主动ETF + YouTube）"
+    subject = f"投资每日简报 · {now_cst.strftime('%Y年%m月%d日')}（0基础分历史估值/EV-EBIT + 高位逃顶预警 + ETF调仓）"
     if os.environ.get("DRY_RUN") == "1":
         print("DRY_RUN=1, skipping SMTP send.")
         return 0
