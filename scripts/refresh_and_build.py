@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """
-云端 & 本机通用：刷新 watchlist.csv 全部 350+ 标的并生成公网交互式 K 线柱状图网页
+云端 & 本机通用：刷新 watchlist.csv 全部 350+ 标的、融合 5 年历史估值/EV-EBIT/股东回报率与
+6 大经典高位逃顶图形，采用「零基础分（0 起步）」透明打分，生成公网交互式 K 线柱状图网页。
 输出：
   - data/watchlist_latest.json
-  - docs/chart_report.html
-  - docs/index.html (与 chart_report.html 相同，方便根路径直接访问)
-  - docs/.nojekyll
+  - docs/chart_report.html & docs/index.html
 """
 
 import ast
@@ -14,7 +13,7 @@ import datetime
 import json
 import pathlib
 import re
-import shutil
+import subprocess
 import sys
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -24,7 +23,8 @@ WATCHLIST_CSV = REPO_DIR / "watchlist.csv"
 DATA_DIR = REPO_DIR / "data"
 DOCS_DIR = REPO_DIR / "docs"
 LATEST_SNAP = DATA_DIR / "watchlist_latest.json"
-CHARTS_DATA = DATA_DIR / "watchlist_charts_data.json"
+FUND_CACHE_PATH = DATA_DIR / "fundamentals_cache.json"
+FETCH_FUND_PY = REPO_DIR / "scripts" / "fetch_fundamentals.py"
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -47,7 +47,6 @@ SKIP_CODES = {
 }
 
 HK_ETF_PREFIXES = ("028", "030", "031", "034", "072", "073", "075", "077")
-
 US_ETFS = {
     "PKW", "WAGN", "ORR", "AGIX", "QQQ", "SOXL", "SOXS", "TQQQ", "SQQQ", "DRAM",
     "RAMZ", "SOXX", "EWT", "EWY", "FXI", "KWEB", "YINN", "YANG", "TLT", "TLTW",
@@ -105,19 +104,15 @@ def classify_row(row: dict, row_idx: int):
 
     if code in ("000660", "005935", "005930") or (re.fullmatch(r"\d{6}", code) and not has_cn and row_idx >= 384):
         return code, "韩股", "EQUITY", "naver_kr"
-
     if re.fullmatch(r"\d{5}", code):
         asset_type = "ETF" if (is_etf_name or code.startswith(HK_ETF_PREFIXES) or not industry) else "EQUITY"
         return f"hk{code}", "港股", asset_type, "tx_hk"
-
     if re.fullmatch(r"\d{6}", code):
         prefix = "sh" if code.startswith(("5", "6", "9")) else "sz"
         asset_type = "ETF" if (is_etf_name or code.startswith(("51", "56", "58", "15", "16")) or not industry) else "EQUITY"
         return f"{prefix}{code}", "A股", asset_type, "tx_cn"
-
     if has_jp or re.fullmatch(r"\d{3}[0-9A-Z]", code):
         return f"{code}.T", "日股", "ETF" if is_etf_name else "EQUITY", "naver_jp"
-
     if has_au:
         return f"{code}.AX", "澳股", "EQUITY", "none"
     if has_sg:
@@ -139,11 +134,7 @@ def parse_tx_bars(raw_bars):
         if dt in seen_dt:
             continue
         try:
-            o = float(row[1])
-            c = float(row[2])
-            h = float(row[3])
-            l = float(row[4])
-            v = float(row[5])
+            o, c, h, l, v = float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[5])
         except Exception:
             continue
         if c <= 0 or h <= 0 or l <= 0:
@@ -241,7 +232,205 @@ def fetch_naver_jp(sym: str, end_ymd: str):
         return None
 
 
-def compute_metrics_and_chart(item: dict, bars: list):
+def calc_rsi_series(closes, period=14):
+    n = len(closes)
+    out = [50.0] * n
+    for i in range(period, n):
+        g, l = 0.0, 0.0
+        for j in range(i - period + 1, i + 1):
+            d = closes[j] - closes[j - 1]
+            if d > 0:
+                g += d
+            else:
+                l -= d
+        out[i] = 100.0 - 100.0 / (1.0 + (g / l)) if l > 0 else 100.0
+    return out
+
+
+def detect_exit_patterns(bars, closes, highs, lows, vols, ma5_arr, ma20_arr, ma60_arr, rsi_arr, pos_52w, chg_20d, avg_vol_20):
+    """
+    检测 6 类经典高位逃顶 / 跑路图形，返回:
+      patterns: list of {"tag": str, "severity": "high"|"med", "penalty": int, "detail": str}
+      chart_markers: {"neckline": float|None, "support_break": float|None, "double_top_pts": list}
+    """
+    n = len(bars)
+    patterns = []
+    markers = {"neckline": None, "support_break": None, "double_top_pts": []}
+    if n < 30:
+        return patterns, markers
+
+    c = closes[-1]
+    is_elevated = (pos_52w >= 65) or (chg_20d is not None and chg_20d >= 20)
+
+    # 1. 双顶 / M 头检测（在最近 75 个交易日内寻找两个显著波段高点）
+    win = min(75, n)
+    w_start = n - win
+    swing_highs = []
+    for i in range(w_start + 3, n - 2):
+        h = highs[i]
+        if h >= max(highs[i - 3:i]) and h >= max(highs[i + 1:min(n, i + 4)]):
+            swing_highs.append((i, h))
+
+    # Pick two highest peaks separated by >= 10 trading days
+    mtop_found = False
+    if len(swing_highs) >= 2:
+        # Sort by height descending, inspect top candidates
+        top_cands = sorted(swing_highs, key=lambda x: x[1], reverse=True)[:5]
+        for a_idx in range(len(top_cands)):
+            for b_idx in range(a_idx + 1, len(top_cands)):
+                i1, h1 = top_cands[a_idx]
+                i2, h2 = top_cands[b_idx]
+                if i1 > i2:
+                    i1, h1, i2, h2 = i2, h2, i1, h1
+                if i2 - i1 < 10:
+                    continue
+                # Heights within 5.5% of each other and near top of 52W/window
+                if abs(h1 - h2) / max(h1, h2) <= 0.055 and max(h1, h2) >= max(highs[w_start:]) * 0.94:
+                    trough_slice = lows[i1:i2 + 1]
+                    neckline = min(trough_slice)
+                    dip_pct = (max(h1, h2) - neckline) / max(h1, h2) * 100.0
+                    # Must have a meaningful middle valley >= 5% and second peak reasonably recent (within 30 bars)
+                    if dip_pct >= 5.0 and (n - 1 - i2) <= 30:
+                        markers["neckline"] = round(neckline, 3)
+                        markers["double_top_pts"] = [bars[i1][0], bars[i2][0]]
+                        if c < neckline * 0.995:
+                            patterns.append({
+                                "tag": "🚨 双顶(M头)跌破颈线",
+                                "severity": "high",
+                                "penalty": -18,
+                                "detail": f"双顶高点 {h1:.2f}（{bars[i1][0][5:]}）与 {h2:.2f}（{bars[i2][0][5:]}），现价 {c:.2f} 已有效跌破颈线 {neckline:.2f}，经典顶部反转跑路形态！",
+                            })
+                            mtop_found = True
+                        elif c <= neckline * 1.04 and c < h2 * 0.95:
+                            patterns.append({
+                                "tag": "⚠️ 疑似双顶(M头)逼近颈线",
+                                "severity": "med",
+                                "penalty": -9,
+                                "detail": f"右顶 {h2:.2f}（{bars[i2][0][5:]}）受阻回落，现价 {c:.2f} 逼近颈线支撑 {neckline:.2f}，一旦放量跌破颈线需果断离场。",
+                            })
+                            mtop_found = True
+                        break
+            if mtop_found:
+                break
+
+    # 2. 二次破位检测（近 25 日内第二次跌破 MA20，或高位放量有效跌破 MA60 生命线，或反抽后二次跌破前低）
+    ma20_breaks = []
+    for i in range(max(20, n - 25), n):
+        if closes[i] < ma20_arr[i] and closes[i - 1] >= ma20_arr[i - 1]:
+            ma20_breaks.append(i)
+    recent_2nd_low_break = False
+    if n >= 35:
+        # Check if price broke a prior swing low from 8..30 days ago in the last 3 bars
+        prior_low = min(lows[n - 30:n - 6])
+        if c < prior_low * 0.992 and max(closes[n - 12:n - 2]) > prior_low * 1.04 and pos_52w >= 45:
+            recent_2nd_low_break = True
+            markers["support_break"] = round(prior_low, 3)
+
+    if len(ma20_breaks) >= 2 and c < ma20_arr[-1] and (n - 1 - ma20_breaks[-1]) <= 4 and pos_52w >= 50:
+        patterns.append({
+            "tag": "🚨 二次跌破20日线破位",
+            "severity": "high",
+            "penalty": -14,
+            "detail": f"近 25 日内已第 {len(ma20_breaks)} 次跌破 MA20（{ma20_arr[-1]:.2f}），反抽失败二次破位，上升趋势明显转弱。",
+        })
+    elif recent_2nd_low_break:
+        patterns.append({
+            "tag": "🚨 二次破位跌穿前低支撑",
+            "severity": "high",
+            "penalty": -14,
+            "detail": f"反抽无力后现价 {c:.2f} 跌穿近月关键低点支撑 {markers['support_break']:.2f}，形成破位下行结构。",
+        })
+    elif n >= 62 and closes[-1] < ma60_arr[-1] * 0.99 and closes[-4] >= ma60_arr[-4] and vols[-1] > avg_vol_20 * 1.2:
+        patterns.append({
+            "tag": "🚨 放量失守60日生命线",
+            "severity": "high",
+            "penalty": -12,
+            "detail": f"现价 {c:.2f} 放量有效跌破 MA60 生命线（{ma60_arr[-1]:.2f}），中期多头趋势破坏。",
+        })
+
+    # 3. 高位巨量长阴 / 墓碑长上影线（最近 5 日内出现在高位）
+    if is_elevated:
+        for i in range(n - 5, n):
+            o, h, l, cl, v = bars[i][1], bars[i][2], bars[i][3], bars[i][4], bars[i][5]
+            prev_c = closes[i - 1]
+            day_ret = (cl / prev_c - 1.0) * 100.0
+            body = abs(cl - o)
+            upper_wick = h - max(o, cl)
+            vr = v / avg_vol_20 if avg_vol_20 > 0 else 1.0
+            if vr >= 1.75 and day_ret <= -3.5:
+                patterns.append({
+                    "tag": "🚨 高位巨量长阴出货",
+                    "severity": "high",
+                    "penalty": -12,
+                    "detail": f"{bars[i][0]} 处于高位出现 {day_ret:+.1f}% 放量大阴线（成交量达均量 {vr:.1f} 倍），典型主力集中派发信号！",
+                })
+                break
+            elif vr >= 1.75 and upper_wick > max(body * 1.6, cl * 0.025) and day_ret <= 1.0:
+                patterns.append({
+                    "tag": "⚠️ 高位放量长上影/墓碑线",
+                    "severity": "med",
+                    "penalty": -9,
+                    "detail": f"{bars[i][0]} 冲高回落收出放量长上影线（量比 {vr:.1f}x），上方抛压沉重、谨防见顶。",
+                })
+                break
+
+    # 4. 高位价升 RSI / 量能顶背离
+    if n >= 40 and pos_52w >= 70:
+        recent_hi_i = max(range(n - 12, n), key=lambda i: highs[i])
+        prior_hi_i = max(range(n - 40, n - 12), key=lambda i: highs[i])
+        if highs[recent_hi_i] > highs[prior_hi_i] * 1.015:
+            if rsi_arr[recent_hi_i] <= rsi_arr[prior_hi_i] - 5.5:
+                patterns.append({
+                    "tag": "⚠️ 高位 RSI 顶背离",
+                    "severity": "med",
+                    "penalty": -8,
+                    "detail": f"股价创阶段新高（{highs[recent_hi_i]:.2f} > {highs[prior_hi_i]:.2f}），但 RSI 反而走低（{rsi_arr[recent_hi_i]:.1f} < {rsi_arr[prior_hi_i]:.1f}），上涨动能衰竭。",
+                })
+            elif vols[recent_hi_i] < vols[prior_hi_i] * 0.65 and vols[prior_hi_i] > avg_vol_20:
+                patterns.append({
+                    "tag": "⚠️ 高位价升量缩顶背离",
+                    "severity": "med",
+                    "penalty": -7,
+                    "detail": f"股价创新高但成交量明显萎缩（不足前高量能 65%），缺乏增量大资金接力。",
+                })
+
+    # 5. 欧奈尔机构连续派发日（近 20 日内放量下跌日 >= 4 天，且位于中高位）
+    if pos_52w >= 60 or (chg_20d is not None and chg_20d >= 15):
+        dist_days = 0
+        for i in range(max(1, n - 20), n):
+            ret = (closes[i] / closes[i - 1] - 1.0) * 100.0
+            if ret <= -0.5 and vols[i] > vols[i - 1] and vols[i] >= avg_vol_20 * 0.9:
+                dist_days += 1
+        if dist_days >= 4:
+            patterns.append({
+                "tag": f"🚨 机构连续派发({dist_days}日放量跌)",
+                "severity": "high",
+                "penalty": -10,
+                "detail": f"近 20 个交易日处于高位且累计出现 {dist_days} 个放量下跌派发日（≥4 日为欧奈尔体系经典见顶警戒线）。",
+            })
+
+    # 6. 高位均线死叉（MA5 下穿 MA20）或极端乖离（偏离 MA60 > 35%）
+    if n >= 25 and pos_52w >= 72:
+        if ma5_arr[-1] < ma20_arr[-1] and ma5_arr[-4] >= ma20_arr[-4]:
+            patterns.append({
+                "tag": "⚠️ 高位MA5/MA20死叉",
+                "severity": "med",
+                "penalty": -6,
+                "detail": f"高位区域 5 日线（{ma5_arr[-1]:.2f}）下穿 20 日线（{ma20_arr[-1]:.2f}），短线趋势转空。",
+            })
+        elif ma60_arr[-1] > 0 and (c / ma60_arr[-1] - 1.0) * 100.0 >= 38:
+            bias = (c / ma60_arr[-1] - 1.0) * 100.0
+            patterns.append({
+                "tag": f"⚠️ 极端正乖离(+{bias:.0f}%)",
+                "severity": "med",
+                "penalty": -6,
+                "detail": f"现价偏离 60 日均线高达 +{bias:.1f}%，短期拉升过急、均值回归回撤压力大。",
+            })
+
+    return patterns, markers
+
+
+def compute_metrics_and_chart(item: dict, bars: list, fund: dict):
     closes = [b[4] for b in bars]
     highs = [b[2] for b in bars]
     lows = [b[3] for b in bars]
@@ -256,9 +445,15 @@ def compute_metrics_and_chart(item: dict, bars: list):
     chg_20d = (c / closes[-21] - 1.0) * 100.0 if n >= 21 and closes[-21] > 0 else None
     chg_60d = (c / closes[-61] - 1.0) * 100.0 if n >= 61 and closes[-61] > 0 else None
 
-    ma20 = sum(closes[-20:]) / 20.0 if n >= 20 else sum(closes) / n
-    ma60 = sum(closes[-60:]) / 60.0 if n >= 60 else ma20
+    ma5_arr = [sum(closes[max(0, i - 4):i + 1]) / min(i + 1, 5) for i in range(n)]
+    ma20_arr = [sum(closes[max(0, i - 19):i + 1]) / min(i + 1, 20) for i in range(n)]
+    ma60_arr = [sum(closes[max(0, i - 59):i + 1]) / min(i + 1, 60) for i in range(n)]
+    rsi_arr = calc_rsi_series(closes, 14)
+
+    ma20 = ma20_arr[-1]
+    ma60 = ma60_arr[-1]
     ma120 = sum(closes[-120:]) / 120.0 if n >= 120 else ma60
+    rsi14 = rsi_arr[-1]
 
     hi_52w = max(highs[-250:])
     lo_52w = min(lows[-250:])
@@ -275,126 +470,203 @@ def compute_metrics_and_chart(item: dict, bars: list):
             dn_vol += vols[i]
     ud_ratio = (up_vol / dn_vol) if dn_vol > 0 else (2.0 if up_vol > 0 else 1.0)
 
-    gains, losses = [], []
-    for i in range(max(1, n - 14), n):
-        diff = closes[i] - closes[i - 1]
-        gains.append(max(diff, 0.0))
-        losses.append(max(-diff, 0.0))
-    avg_g = sum(gains) / max(1, len(gains))
-    avg_l = sum(losses) / max(1, len(losses))
-    rsi14 = 100.0 - (100.0 / (1.0 + avg_g / avg_l)) if avg_l > 0 else 100.0
+    # Extract fundamentals (merge StockAnalysis 5Y history + CSV fallback)
+    f = fund or {}
+    pe = f.get("pe") if f.get("pe") is not None else item.get("csv_pe_ttm")
+    pb = f.get("pb") if f.get("pb") is not None else item.get("csv_pb")
+    pe_pct = f.get("pe_pct")
+    pb_pct = f.get("pb_pct")
+    evebit = f.get("evebit")
+    evebit_pct = f.get("evebit_pct")
+    div_y = f.get("div_yield") if f.get("div_yield") is not None else item.get("csv_div_yield")
+    bb_y = f.get("buyback_yield")
+    sh_y = f.get("shareholder_yield")
+    if sh_y is None and div_y is not None:
+        sh_y = round(div_y, 2)
+    ev_mcap = f.get("ev_mcap_ratio")
 
     reasons = []
-    pe = item.get("csv_pe_ttm")
-    pb = item.get("csv_pb")
-    val_score = 18.0
-    reasons.append({"pillar": "价值估值", "delta": 18, "kind": "base", "text": "基础分 18 分（满分 35 分）"})
-    if pe is not None and pe > 0:
-        if pe <= 12:
-            val_score += 10
-            reasons.append({"pillar": "价值估值", "delta": 10, "kind": "pos", "text": f"市盈率 PE-TTM = {pe:.1f}x（≤12x，深度低估区间）"})
-        elif pe <= 22:
-            val_score += 6
-            reasons.append({"pillar": "价值估值", "delta": 6, "kind": "pos", "text": f"市盈率 PE-TTM = {pe:.1f}x（12–22x，合理偏低估值）"})
-        elif pe <= 35:
-            val_score += 2
-            reasons.append({"pillar": "价值估值", "delta": 2, "kind": "pos", "text": f"市盈率 PE-TTM = {pe:.1f}x（22–35x，成长合理区间）"})
-        elif pe > 60:
-            val_score -= 5
-            reasons.append({"pillar": "价值估值", "delta": -5, "kind": "neg", "text": f"市盈率 PE-TTM = {pe:.1f}x（>60x，估值偏贵需警惕）"})
-        else:
-            reasons.append({"pillar": "价值估值", "delta": 0, "kind": "neu", "text": f"市盈率 PE-TTM = {pe:.1f}x（35–60x，中性区间）"})
-    elif item.get("csv_pe_loss"):
-        val_score -= 4
-        reasons.append({"pillar": "价值估值", "delta": -4, "kind": "neg", "text": "当前处于亏损状态（无正 PE 估值保护）"})
-    else:
-        reasons.append({"pillar": "价值估值", "delta": 0, "kind": "neu", "text": "无 PE-TTM 数据（ETF 或未披露）"})
 
-    if pb is not None and pb > 0:
-        if pb <= 1.5:
-            val_score += 7
-            reasons.append({"pillar": "价值估值", "delta": 7, "kind": "pos", "text": f"市净率 PB = {pb:.2f}x（≤1.5x，低市净率/破净安全边际）"})
-        elif pb <= 3.0:
-            val_score += 4
-            reasons.append({"pillar": "价值估值", "delta": 4, "kind": "pos", "text": f"市净率 PB = {pb:.2f}x（1.5–3.0x，估值稳健）"})
-        elif pb > 10:
-            val_score -= 3
-            reasons.append({"pillar": "价值估值", "delta": -3, "kind": "neg", "text": f"市净率 PB = {pb:.2f}x（>10x，高溢价区）"})
-        else:
-            reasons.append({"pillar": "价值估值", "delta": 0, "kind": "neu", "text": f"市净率 PB = {pb:.2f}x（3–10x，中性区间）"})
-    val_score = round(max(0.0, min(35.0, val_score)), 1)
+    # ============================================================
+    # 零基础分计分引擎（0 起步！无保底分！每一分都由真实指标加减）
+    # ============================================================
 
-    pos_score = 15.0
-    reasons.append({"pillar": "高低位位置", "delta": 15, "kind": "base", "text": "基础分 15 分（满分 30 分）"})
-    if pos_52w <= 35:
-        pos_score += 10
-        reasons.append({"pillar": "高低位位置", "delta": 10, "kind": "pos", "text": f"52 周价格分位仅 {pos_52w:.1f}%（≤35%，处于近一年底部低位区）"})
-    elif pos_52w <= 60:
-        pos_score += 6
-        reasons.append({"pillar": "高低位位置", "delta": 6, "kind": "pos", "text": f"52 周价格分位 {pos_52w:.1f}%（35%–60%，中低位安全区）"})
+    # ===== 支柱 1：估值与企业价值（EV/EBIT + 历史 PE/PB 分位 + 绝对估值）（正向最高 +30，负向可扣至 -18） =====
+    s_val = 0.0
+    if evebit_pct is not None:
+        if evebit_pct <= 10:
+            s_val += 10
+            reasons.append({"pillar": "企业价值/估值", "delta": 10, "kind": "pos", "text": f"EV/EBIT={evebit}x 处于自身5年历史倒数 {evebit_pct:.0f}%（≤10%极低位，含净现金/债务透视）"})
+        elif evebit_pct <= 25:
+            s_val += 6
+            reasons.append({"pillar": "企业价值/估值", "delta": 6, "kind": "pos", "text": f"EV/EBIT={evebit}x 处于自身5年历史 {evebit_pct:.0f}% 低位区"})
+        elif evebit_pct <= 40:
+            s_val += 3
+            reasons.append({"pillar": "企业价值/估值", "delta": 3, "kind": "pos", "text": f"EV/EBIT={evebit}x 处于自身5年历史 {evebit_pct:.0f}% 偏低区"})
+        elif evebit_pct >= 85:
+            s_val -= 6
+            reasons.append({"pillar": "企业价值/估值", "delta": -6, "kind": "neg", "text": f"EV/EBIT={evebit}x 处于自身5年历史 {evebit_pct:.0f}% 高估区（≥85%）"})
+        else:
+            reasons.append({"pillar": "企业价值/估值", "delta": 0, "kind": "neu", "text": f"EV/EBIT={evebit}x（自身5年历史 {evebit_pct:.0f}% 分位，中性）"})
+    if evebit is not None:
+        if 0 < evebit <= 8:
+            s_val += 6
+            cash_note = f"，EV/市值={ev_mcap:.2f} 账上净现金雄厚" if (ev_mcap and ev_mcap < 0.85) else ""
+            reasons.append({"pillar": "企业价值/估值", "delta": 6, "kind": "pos", "text": f"EV/EBIT 绝对值仅 {evebit}x（≤8x 深度便宜{cash_note}）"})
+        elif 8 < evebit <= 14:
+            s_val += 3
+            reasons.append({"pillar": "企业价值/估值", "delta": 3, "kind": "pos", "text": f"EV/EBIT 绝对值 {evebit}x（8–14x 合理偏低）"})
+        elif evebit > 35 or evebit < 0:
+            s_val -= 4
+            reasons.append({"pillar": "企业价值/估值", "delta": -4, "kind": "neg", "text": f"EV/EBIT = {evebit}x（过高或 EBIT 为负，缺乏企业价值安全边际）"})
+
+    if pb_pct is not None:
+        if pb_pct <= 10:
+            s_val += 7
+            reasons.append({"pillar": "企业价值/估值", "delta": 7, "kind": "pos", "text": f"PB={pb}x 处于自身5年历史倒数 {pb_pct:.0f}%（≤10%极低位，历史区间 {f.get('pb_min')}–{f.get('pb_max')}x）"})
+        elif pb_pct <= 25:
+            s_val += 4
+            reasons.append({"pillar": "企业价值/估值", "delta": 4, "kind": "pos", "text": f"PB={pb}x 处于自身5年历史 {pb_pct:.0f}% 低位区"})
+        elif pb_pct >= 85:
+            s_val -= 4
+            reasons.append({"pillar": "企业价值/估值", "delta": -4, "kind": "neg", "text": f"PB={pb}x 处于自身5年历史 {pb_pct:.0f}% 高位区（历史偏贵）"})
+
+    if pe_pct is not None:
+        if pe_pct <= 10:
+            s_val += 5
+            reasons.append({"pillar": "企业价值/估值", "delta": 5, "kind": "pos", "text": f"PE={pe}x 处于自身5年历史倒数 {pe_pct:.0f}%（≤10%极低位，历史区间 {f.get('pe_min')}–{f.get('pe_max')}x）"})
+        elif pe_pct <= 25:
+            s_val += 3
+            reasons.append({"pillar": "企业价值/估值", "delta": 3, "kind": "pos", "text": f"PE={pe}x 处于自身5年历史 {pe_pct:.0f}% 低位区"})
+        elif pe_pct >= 85:
+            s_val -= 4
+            reasons.append({"pillar": "企业价值/估值", "delta": -4, "kind": "neg", "text": f"PE={pe}x 处于自身5年历史 {pe_pct:.0f}% 高位区"})
+
+    # 传统绝对 PE / PB 轻权重辅助（保留传统视角但不一刀切）
+    if (pe is not None and 0 < pe <= 15) or (pb is not None and 0 < pb <= 1.2):
+        s_val += 2
+        reasons.append({"pillar": "企业价值/估值", "delta": 2, "kind": "pos", "text": f"传统绝对估值偏低（PE={pe if pe else '—'}x / PB={pb if pb else '—'}x，轻权重辅助）"})
+    elif item.get("csv_pe_loss") and evebit is None:
+        s_val -= 4
+        reasons.append({"pillar": "企业价值/估值", "delta": -4, "kind": "neg", "text": "当前亏损且无正 EBIT 保护"})
+
+    if ev_mcap is not None and ev_mcap >= 1.45:
+        reasons.append({"pillar": "企业价值/估值", "delta": 0, "kind": "neu", "text": f"提示：EV/市值 = {ev_mcap:.2f}（净负债较高，需关注杠杆风险）"})
+
+    s_val = round(s_val, 1)
+
+    # ===== 支柱 2：股东回报率（分红 + 净回购 - 增发稀释）（正向最高 +20，增发可扣 -10） =====
+    s_sh = 0.0
+    if sh_y is not None:
+        div_txt = f"分红 {div_y:.2f}%" if div_y is not None else "分红 0%"
+        bb_txt = f"净回购 {bb_y:+.2f}%" if bb_y is not None else "回购未披露"
+        if sh_y >= 8.0:
+            s_sh += 20
+            reasons.append({"pillar": "股东回报率", "delta": 20, "kind": "pos", "text": f"总股东回报率高达 {sh_y:+.2f}%（{div_txt}，{bb_txt}）——顶级现金回馈能力！"})
+        elif sh_y >= 5.0:
+            s_sh += 15
+            reasons.append({"pillar": "股东回报率", "delta": 15, "kind": "pos", "text": f"总股东回报率 {sh_y:+.2f}%（{div_txt}，{bb_txt}）——优秀股东回馈"})
+        elif sh_y >= 3.0:
+            s_sh += 10
+            reasons.append({"pillar": "股东回报率", "delta": 10, "kind": "pos", "text": f"总股东回报率 {sh_y:+.2f}%（{div_txt}，{bb_txt}）——稳健分红/回购"})
+        elif sh_y >= 1.0:
+            s_sh += 5
+            reasons.append({"pillar": "股东回报率", "delta": 5, "kind": "pos", "text": f"总股东回报率 {sh_y:+.2f}%（{div_txt}，{bb_txt}）"})
+        else:
+            reasons.append({"pillar": "股东回报率", "delta": 0, "kind": "neu", "text": f"总股东回报率 {sh_y:+.2f}%（{div_txt}，{bb_txt}）"})
+
+    # 增发稀释专项扣分（即使有少量分红，大幅增发也必须扣分！）
+    if bb_y is not None:
+        if bb_y <= -5.0:
+            s_sh -= 10
+            reasons.append({"pillar": "股东回报率", "delta": -10, "kind": "neg", "text": f"⚠️ 存在大幅增发/股权稀释（净回购率 {bb_y:.2f}% ≤ -5%，摊薄老股东权益）"})
+        elif bb_y <= -2.0:
+            s_sh -= 5
+            reasons.append({"pillar": "股东回报率", "delta": -5, "kind": "neg", "text": f"⚠️ 存在持续增发/激励稀释（净回购率 {bb_y:.2f}%，扣分警示）"})
+    s_sh = round(s_sh, 1)
+
+    # ===== 支柱 3：价格高低位与均值回归（正向最高 +20，高位暴涨扣 -16） =====
+    s_pos = 0.0
+    if pos_52w <= 20:
+        s_pos += 12
+        reasons.append({"pillar": "价格高低位", "delta": 12, "kind": "pos", "text": f"52 周价格分位仅 {pos_52w:.1f}%（≤20% 极低位区）"})
+    elif pos_52w <= 35:
+        s_pos += 8
+        reasons.append({"pillar": "价格高低位", "delta": 8, "kind": "pos", "text": f"52 周价格分位 {pos_52w:.1f}%（20%–35% 底部区间）"})
+    elif pos_52w <= 55:
+        s_pos += 4
+        reasons.append({"pillar": "价格高低位", "delta": 4, "kind": "pos", "text": f"52 周价格分位 {pos_52w:.1f}%（中低位安全区）"})
     elif pos_52w >= 88:
-        pos_score -= 8
-        reasons.append({"pillar": "高低位位置", "delta": -8, "kind": "neg", "text": f"52 周价格分位高达 {pos_52w:.1f}%（≥88%，贴近一年最高点谨防追高）"})
-    else:
-        reasons.append({"pillar": "高低位位置", "delta": 0, "kind": "neu", "text": f"52 周价格分位 {pos_52w:.1f}%（60%–88%，中高位震荡区）"})
+        s_pos -= 8
+        reasons.append({"pillar": "价格高低位", "delta": -8, "kind": "neg", "text": f"52 周价格分位高达 {pos_52w:.1f}%（≥88% 贴近一年最高点）"})
 
     if chg_20d is not None:
         if -25 <= chg_20d <= -5:
-            pos_score += 5
-            reasons.append({"pillar": "高低位位置", "delta": 5, "kind": "pos", "text": f"近 20 日回调 {chg_20d:+.1f}%（-25% 至 -5%，适度回踩消化浮筹）"})
+            s_pos += 8
+            reasons.append({"pillar": "价格高低位", "delta": 8, "kind": "pos", "text": f"近 20 日回踩 {chg_20d:+.1f}%（消化浮筹、提升买点赔率）"})
         elif chg_20d >= 35:
-            pos_score -= 8
-            reasons.append({"pillar": "高低位位置", "delta": -8, "kind": "neg", "text": f"近 20 日暴涨 {chg_20d:+.1f}%（≥+35%，短期涨太多、获利回吐风险陡增）"})
-        else:
-            reasons.append({"pillar": "高低位位置", "delta": 0, "kind": "neu", "text": f"近 20 日涨跌幅 {chg_20d:+.1f}%（正常波动区间）"})
-    pos_score = round(max(0.0, min(30.0, pos_score)), 1)
+            s_pos -= 8
+            reasons.append({"pillar": "价格高低位", "delta": -8, "kind": "neg", "text": f"近 20 日暴涨 {chg_20d:+.1f}%（≥+35% 短期涨太多警惕回吐）"})
+    s_pos = round(s_pos, 1)
 
-    chip_score = 15.0
-    reasons.append({"pillar": "筹码与图形", "delta": 15, "kind": "base", "text": "基础分 15 分（满分 35 分）"})
-    if ud_ratio >= 1.5:
-        chip_score += 12
-        reasons.append({"pillar": "筹码与图形", "delta": 12, "kind": "pos", "text": f"20 日涨跌量比 = {ud_ratio:.2f}x（≥1.5x，上涨放量/下跌缩量，大资金持续吸筹特征明显）"})
-    elif ud_ratio >= 1.15:
-        chip_score += 7
-        reasons.append({"pillar": "筹码与图形", "delta": 7, "kind": "pos", "text": f"20 日涨跌量比 = {ud_ratio:.2f}x（1.15–1.5x，买盘承接偏强）"})
+    # ===== 支柱 4：筹码面 + 经典高位逃顶图形（正向最高 +30，逃顶图形重罚扣分！） =====
+    s_chip = 0.0
+    if ud_ratio >= 1.8:
+        s_chip += 15
+        reasons.append({"pillar": "筹码与图形", "delta": 15, "kind": "pos", "text": f"20 日涨跌量比 = {ud_ratio:.2f}x（≥1.8x，上涨放量/下跌缩量，大资金强吸筹）"})
+    elif ud_ratio >= 1.3:
+        s_chip += 10
+        reasons.append({"pillar": "筹码与图形", "delta": 10, "kind": "pos", "text": f"20 日涨跌量比 = {ud_ratio:.2f}x（1.3–1.8x，大资金温和吸筹）"})
+    elif ud_ratio >= 1.1:
+        s_chip += 5
+        reasons.append({"pillar": "筹码与图形", "delta": 5, "kind": "pos", "text": f"20 日涨跌量比 = {ud_ratio:.2f}x（买盘略占优）"})
     elif ud_ratio < 0.75:
-        chip_score -= 8
-        reasons.append({"pillar": "筹码与图形", "delta": -8, "kind": "neg", "text": f"20 日涨跌量比仅 {ud_ratio:.2f}x（<0.75x，下跌放量/反弹无力，大资金派发出货迹象）"})
-    else:
-        reasons.append({"pillar": "筹码与图形", "delta": 0, "kind": "neu", "text": f"20 日涨跌量比 = {ud_ratio:.2f}x（0.75–1.15x，多空筹码均衡）"})
+        s_chip -= 10
+        reasons.append({"pillar": "筹码与图形", "delta": -10, "kind": "neg", "text": f"20 日涨跌量比仅 {ud_ratio:.2f}x（<0.75x，下跌放量/大资金明显出货）"})
 
     if c >= ma20 and c >= ma60 * 0.95:
-        chip_score += 5
-        reasons.append({"pillar": "筹码与图形", "delta": 5, "kind": "pos", "text": f"现价 {c:.2f} 站稳 20 日线（{ma20:.2f}）且贴近/高于 60 日线（{ma60:.2f}），图形结构偏多"})
-    else:
-        reasons.append({"pillar": "筹码与图形", "delta": 0, "kind": "neu", "text": f"现价 {c:.2f} 尚未同时站稳 20 日线（{ma20:.2f}）与 60 日线（{ma60:.2f}），待右脚确认"})
+        s_chip += 8
+        reasons.append({"pillar": "筹码与图形", "delta": 8, "kind": "pos", "text": f"现价 {c:.2f} 站稳 MA20（{ma20:.2f}）与 MA60（{ma60:.2f}）上方，多头结构良好"})
 
-    if 38 <= rsi14 <= 65:
-        chip_score += 3
-        reasons.append({"pillar": "筹码与图形", "delta": 3, "kind": "pos", "text": f"14 日强弱指标 RSI = {rsi14:.1f}（38–65 健康蓄势区，未过热）"})
+    if 35 <= rsi14 <= 65:
+        s_chip += 7
+        reasons.append({"pillar": "筹码与图形", "delta": 7, "kind": "pos", "text": f"RSI-14 = {rsi14:.1f}（35–65 健康蓄势区，无过热风险）"})
     elif rsi14 >= 78:
-        chip_score -= 6
-        reasons.append({"pillar": "筹码与图形", "delta": -6, "kind": "neg", "text": f"14 日强弱指标 RSI = {rsi14:.1f}（≥78 严重超买，短线随时回调）"})
-    else:
-        reasons.append({"pillar": "筹码与图形", "delta": 0, "kind": "neu", "text": f"14 日强弱指标 RSI = {rsi14:.1f}（偏弱或偏热观察区）"})
-    chip_score = round(max(0.0, min(35.0, chip_score)), 1)
+        s_chip -= 6
+        reasons.append({"pillar": "筹码与图形", "delta": -6, "kind": "neg", "text": f"RSI-14 = {rsi14:.1f}（≥78 严重超买，随时回调）"})
 
-    total_score = round(val_score + pos_score + chip_score, 1)
+    # 6 大经典高位逃顶 / 跑路图形检测
+    exit_patterns, chart_markers = detect_exit_patterns(
+        bars, closes, highs, lows, vols, ma5_arr, ma20_arr, ma60_arr, rsi_arr, pos_52w, chg_20d, avg_vol_20
+    )
+    for ep in exit_patterns:
+        s_chip += ep["penalty"]
+        reasons.append({"pillar": "高位逃顶警报", "delta": ep["penalty"], "kind": "neg", "text": f"{ep['tag']}：{ep['detail']}"})
 
+    s_chip = round(s_chip, 1)
+    total_score = round(s_val + s_sh + s_pos + s_chip, 1)
+
+    high_sev_exits = [p for p in exit_patterns if p["severity"] == "high"]
+    exit_tags = [p["tag"] for p in exit_patterns]
+
+    # Signal classification
     signal = "中性观察"
-    advice = "当前估值、高低位与量能信号均未出现极端偏离，建议继续放入观察池，等待低位缩量企稳或突破放量后再作决策。"
-    if total_score >= 76 and ud_ratio >= 1.2 and pos_52w <= 65:
-        signal = "吸筹低位·关注买点"
-        advice = "低估值 + 52周低位 + 近20日上涨放量/下跌缩量（大资金吸筹特征）。操作参考：可重点观察回踩 20 日均线缩量不破或放量突破箱体上沿时分批低吸；若放量跌破近期底部低点则需止损。"
-    elif total_score >= 72 and ud_ratio >= 1.15:
-        signal = "价值+筹码偏强"
-        advice = "基本面估值与筹码结构均占优。操作参考：可逢回调分批跟踪，关注后续成交量能否维持温和放大、股价沿 20 日/60 日线稳步抬升。"
-    elif (chg_20d is not None and chg_20d >= 35 and rsi14 >= 72) or (pos_52w >= 92 and chg_1d <= -3.0 and vol_ratio >= 1.5):
-        signal = "高位过热/放量警惕"
-        advice = "短期涨幅巨大、RSI 过热或已出现高位放量回落。操作参考：严禁此时追高！已有持仓者建议分批锁定利润，或设置 5 日/10 日均线作为移动止盈线，一旦高位放巨量收阴应果断减仓。"
-    elif ud_ratio < 0.72 and chg_20d is not None and chg_20d <= -12:
-        signal = "资金派发·规避接刀"
-        advice = "近 20 日持续回调且下跌量能明显大于上涨量能（大资金派发出货）。操作参考：切忌仅因“跌得多”就盲目抄底接飞刀，需等待下跌缩量、构筑阶段性底部平台后再考虑。"
+    advice = "当前既无明显历史低估+吸筹买点，也未触发明确逃顶破位图形，建议维持观察。"
+    if high_sev_exits:
+        signal = "🚨 高位破位/逃顶预警"
+        advice = f"已触发经典逃顶/跑路图形（{'；'.join(exit_tags[:3])}）！操作参考：切忌恋战或高位抄底，持仓者应优先按纪律分批减仓/止盈离场，防止顶部破位后的深幅回撤。"
+    elif exit_patterns or (chg_20d is not None and chg_20d >= 35 and rsi14 >= 72):
+        signal = "⚠️ 高位警惕/谨防见顶"
+        advice = f"高位过热或出现滞涨背离信号（{'；'.join(exit_tags[:3]) if exit_tags else '短期涨幅过大+RSI超买'}）。操作参考：严禁追高！持仓者建议上移止盈线至 5 日/10 日线或双顶颈线，一旦放量跌破即跑路。"
+    elif total_score >= 58 and ud_ratio >= 1.2 and pos_52w <= 60:
+        signal = "🎯 历史低估+吸筹买点"
+        advice = "同时满足「自身历史估值低位 / EV-EBIT便宜 / 股东回报优 / 低位大资金吸筹」多维共振！操作参考：可重点观察回踩 MA20 不破或温和放量突破整理平台时分批建仓。"
+    elif total_score >= 42 and ud_ratio >= 1.1:
+        signal = "✅ 价值+筹码偏强"
+        advice = "相对历史估值、股东回报与资金流向整体占优，适合纳入核心观察池逢回踩跟踪。"
+    elif ud_ratio < 0.72 and chg_20d is not None and chg_20d <= -10:
+        signal = "🛑 资金派发·规避接刀"
+        advice = "近 20 日下跌放量（大资金持续流出），即使估值看似便宜也切忌盲目接飞刀，须等待放量止跌筑底。"
 
     summary_rec = {
         "code": item["code"],
@@ -417,18 +689,25 @@ def compute_metrics_and_chart(item: dict, bars: list):
         "ma60": round(ma60, 3),
         "ma120": round(ma120, 3),
         "rsi14": round(rsi14, 1),
-        "pe_ttm": pe,
-        "pb": pb,
+        "pe": pe, "pe_pct": pe_pct,
+        "pb": pb, "pb_pct": pb_pct,
+        "evebit": evebit, "evebit_pct": evebit_pct,
+        "ev_mcap_ratio": ev_mcap,
+        "div_yield": div_y, "buyback_yield": bb_y, "shareholder_yield": sh_y,
         "score": total_score,
-        "score_val": val_score,
-        "score_pos": pos_score,
-        "score_chip": chip_score,
+        "score_val": s_val,
+        "score_sh": s_sh,
+        "score_pos": s_pos,
+        "score_chip": s_chip,
+        "exit_tags": exit_tags,
+        "has_high_exit": bool(high_sev_exits),
         "signal": signal,
     }
 
     chart_rec = dict(summary_rec)
     chart_rec["reasons"] = reasons
     chart_rec["advice"] = advice
+    chart_rec["markers"] = chart_markers
     chart_rec["bars"] = [list(b) for b in bars[-120:]]
     return summary_rec, chart_rec
 
@@ -440,7 +719,17 @@ def main() -> int:
         print(f"ERROR: {WATCHLIST_CSV} missing")
         return 1
 
-    # Asia/Shanghai date
+    # Refresh stale fundamentals cache (>7 days old) automatically
+    if FETCH_FUND_PY.exists():
+        subprocess.run([sys.executable, str(FETCH_FUND_PY)], check=False)
+
+    fund_cache = {}
+    if FUND_CACHE_PATH.exists():
+        try:
+            fund_cache = json.loads(FUND_CACHE_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            fund_cache = {}
+
     cst = datetime.timezone(datetime.timedelta(hours=8))
     now_cst = datetime.datetime.now(cst)
     today = now_cst.date()
@@ -450,8 +739,7 @@ def main() -> int:
     items = []
     seen = set()
     with WATCHLIST_CSV.open("r", encoding="utf-8-sig") as f:
-        reader = csv.DictReader(f)
-        for idx, row in enumerate(reader, start=2):
+        for idx, row in enumerate(csv.DictReader(f), start=2):
             code = (row.get("代码") or "").strip()
             if not code or code in seen:
                 continue
@@ -469,13 +757,13 @@ def main() -> int:
                 "csv_pe_ttm": parse_float(row.get("市盈率TTM")),
                 "csv_pe_loss": (row.get("市盈率TTM") or "").strip() == "亏损",
                 "csv_pb": parse_float(row.get("市净率")),
+                "csv_div_yield": parse_float(row.get("股息率TTM")),
             })
 
     to_fetch = [it for it in items if it["provider"] != "none"]
 
     def worker(it):
-        prov = it["provider"]
-        sym = it["yf_symbol"]
+        prov, sym = it["provider"], it["yf_symbol"]
         bars = None
         if prov == "tx_hk":
             bars = fetch_tx_kline("hkfqkline", sym)
@@ -493,13 +781,11 @@ def main() -> int:
             bars = fetch_naver_jp(sym, end_ymd)
         if not bars:
             return None
-        return compute_metrics_and_chart(it, bars)
+        return compute_metrics_and_chart(it, bars, fund_cache.get(it["code"]))
 
-    results = []
-    chart_records = []
+    results, chart_records = [], []
     with ThreadPoolExecutor(max_workers=16) as ex:
-        futs = [ex.submit(worker, it) for it in to_fetch]
-        for fut in as_completed(futs):
+        for fut in as_completed([ex.submit(worker, it) for it in to_fetch]):
             pair = fut.result()
             if pair:
                 results.append(pair[0])
@@ -519,6 +805,19 @@ def main() -> int:
     for m, d in mkt_summary.items():
         d["avg_1d"] = round(d["avg_1d"] / max(1, d["count"]), 2)
 
+    # Sort high-position exit alerts strictly prioritizing classic top/breakdown patterns first!
+    exit_alerts = sorted(
+        [r for r in equities if r["exit_tags"] or (r["chg_20d"] is not None and r["chg_20d"] >= 35 and r["rsi14"] >= 72)],
+        key=lambda x: (1 if x["has_high_exit"] else 0, len(x["exit_tags"]), -x["score"]),
+        reverse=True,
+    )[:15]
+
+    buy_signals = sorted(
+        [r for r in equities if not r["has_high_exit"] and r["score"] >= 35],
+        key=lambda x: (x["score"], x["shareholder_yield"] or 0, x["ud_vol_ratio"]),
+        reverse=True,
+    )[:15]
+
     generated_at = now_cst.strftime("%Y-%m-%d %H:%M:%S (北京时间)")
     snapshot = {
         "generated_at": generated_at,
@@ -527,19 +826,14 @@ def main() -> int:
         "fetched_count": len(results),
         "equity_count": len(equities),
         "etf_count": len(etfs),
+        "fundamentals_covered": sum(1 for r in equities if r["evebit"] is not None or r["pb_pct"] is not None),
         "market_summary": mkt_summary,
         "top_gainers_equities": sorted(equities, key=lambda x: x["chg_1d"], reverse=True)[:15],
         "top_losers_equities": sorted(equities, key=lambda x: x["chg_1d"])[:15],
-        "top_gainers_etfs": sorted(etfs, key=lambda x: x["chg_1d"], reverse=True)[:8],
-        "top_losers_etfs": sorted(etfs, key=lambda x: x["chg_1d"])[:8],
         "volume_surges": sorted([r for r in equities if r["vol_ratio"] >= 1.8], key=lambda x: x["vol_ratio"], reverse=True)[:15],
-        "buy_signals": sorted([r for r in equities if r["ud_vol_ratio"] >= 1.15], key=lambda x: (x["score"], x["ud_vol_ratio"]), reverse=True)[:15],
-        "sell_alerts": sorted(
-            [r for r in equities if r["signal"] == "高位过热/放量警惕" or (r["chg_20d"] is not None and r["chg_20d"] >= 30 and r["pos_52w"] >= 85)],
-            key=lambda x: (x["chg_20d"] or 0, x["pos_52w"]),
-            reverse=True,
-        )[:12],
-        "all_stocks": sorted(results, key=lambda x: (x["asset_type"], x["market"], -x["chg_1d"])),
+        "buy_signals": buy_signals,
+        "sell_alerts": exit_alerts,
+        "all_stocks": sorted(results, key=lambda x: (x["asset_type"], x["market"], -x["score"])),
     }
 
     LATEST_SNAP.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -559,7 +853,10 @@ def main() -> int:
     (DOCS_DIR / "index.html").write_text(html, encoding="utf-8")
     (DOCS_DIR / ".nojekyll").write_text("", encoding="utf-8")
 
-    print(f"[{generated_at}] Built docs/chart_report.html ({len(html.encode('utf-8'))/1024:.1f} KB) with {len(results)} symbols.")
+    print(
+        f"[{generated_at}] Built docs/chart_report.html ({len(html.encode('utf-8'))/1024:.1f} KB) "
+        f"symbols={len(results)} fund_covered={snapshot['fundamentals_covered']}/{len(equities)} exit_alerts={len(exit_alerts)}"
+    )
     return 0
 
 
