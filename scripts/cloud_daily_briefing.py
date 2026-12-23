@@ -326,13 +326,13 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk
         for i, (n, dt, c, chg) in enumerate(indices)
     ) or '<tr><td colspan="4" style="padding:8px;color:#64748b;">暂未拉取到指数实时快照</td></tr>'
 
-    # High-score buy list (0 base score, EV/EBIT + 5Y percentile + Shareholder Yield)
+    # High-score buy list (0 base score, 5Y historical PE/PB percentile + absolute PE/PB + Shareholder Yield)
     buy_lines = []
     for i, r in enumerate(snap.get("buy_signals", [])[:10], 1):
-        eb_txt = f"EV/EBIT <strong>{r['evebit']:.1f}x</strong>" + (f"(5年{r['evebit_pct']:.0f}%分位)" if r.get("evebit_pct") is not None else "") if r.get("evebit") is not None else ""
+        pb_txt = f"PB <strong>{r['pb']:.2f}x</strong>" + (f"(5年{r['pb_pct']:.0f}%分位)" if r.get("pb_pct") is not None else "") if r.get("pb") is not None else ""
+        pe_txt = f"PE <strong>{r['pe']:.1f}x</strong>" + (f"(5年{r['pe_pct']:.0f}%分位)" if r.get("pe_pct") is not None else "") if r.get("pe") is not None else ""
         sh_txt = f"股东回报 <strong>{r['shareholder_yield']:+.1f}%</strong>" if r.get("shareholder_yield") is not None else ""
-        pb_txt = f"PB {r['pb']:.2f}x" + (f"({r['pb_pct']:.0f}%分位)" if r.get("pb_pct") is not None else "") if r.get("pb") is not None else ""
-        metrics = " · ".join(x for x in [eb_txt, sh_txt, pb_txt, f"UD {r['ud_vol_ratio']}x"] if x)
+        metrics = " · ".join(x for x in [pb_txt, pe_txt, sh_txt, f"UD {r['ud_vol_ratio']}x"] if x)
         ind = f" — {html.escape(r['industry'])}" if r.get("industry") else ""
         buy_lines.append(
             f'<div style="margin-bottom:5px;">{i}. {slink(r["code"], r["name"] + " (" + r["code"] + ")")} '
@@ -457,10 +457,10 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk
 <tr>
 <td style="background-color:#0f172a;padding:22px 26px 18px 26px;color:#ffffff;">
 <div style="font-size:11.2px;letter-spacing:1.3px;color:#94a3b8;margin-bottom:5px;">CLOUD DAILY INVESTMENT BRIEFING V2 · {date_iso}</div>
-<h1 style="margin:0 0 7px 0;font-size:21px;font-weight:700;color:#ffffff;">投资每日简报 · {date_cn}（0基础分 + 历史分位/EV-EBIT/股东回报 + 高位逃顶预警）</h1>
+<h1 style="margin:0 0 7px 0;font-size:21px;font-weight:700;color:#ffffff;">投资每日简报 · {date_cn}（0基础分 + 5年历史PE/PB分位 + 股东回报 + 高位逃顶预警）</h1>
 <p style="margin:0;font-size:12.4px;color:#cbd5e1;">仅保留近 14 天新更新 · 主动 ETF 真实调仓对比 · 352 股全扫描直达公网 K 线柱状图</p>
 <div style="margin-top:11px;padding-top:9px;border-top:1px solid #334155;font-size:11.8px;color:#94a3b8;">
-刷新时间：{html.escape(snap.get("generated_at", date_iso))} ｜ 已覆盖 <strong>{snap.get("fundamentals_covered", 0)}/{snap.get("equity_count", 0)}</strong> 只正股 5 年历史估值/EV-EBIT/股东回报<br>
+刷新时间：{html.escape(snap.get("generated_at", date_iso))} ｜ 已覆盖 <strong>{snap.get("fundamentals_covered", 0)}/{snap.get("equity_count", 0)}</strong> 只正股 5 年历史 PE/PB 分位与股东回报率<br>
 🌐 <a href="{PUBLIC_URL}" style="color:#60a5fa;font-weight:700;">打开 352 股公网交互 K 线柱状图面板</a> ｜ 📖 <a href="{PUBLIC_URL}#rules" style="color:#93c5fd;font-weight:700;">查看 0 基础分公式与 6 大逃顶图形说明</a>
 </div>
 </td>
@@ -485,7 +485,7 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk
 
 <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.8px;margin-bottom:12px;border:1px solid #e2e8f0;">
 <thead><tr>
-<th style="padding:6px 8px;background-color:#ecfdf5;color:#065f46;border-bottom:1px solid #a7f3d0;text-align:left;width:50%;">🎯 高分买点关注（历史低位 EV/EBIT + 高股东回报 + 吸筹）</th>
+<th style="padding:6px 8px;background-color:#ecfdf5;color:#065f46;border-bottom:1px solid #a7f3d0;text-align:left;width:50%;">🎯 高分买点关注（5年历史低PE/PB + 高股东回报 + 吸筹）</th>
 <th style="padding:6px 8px;background-color:#fef2f2;color:#991b1b;border-bottom:1px solid #fecaca;text-align:left;width:50%;">🚨 高位逃顶 / 跑路图形预警（双顶破位 / 二次破位 / 主力派发）</th>
 </tr></thead>
 <tbody><tr>
@@ -525,7 +525,7 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk
 
 </td></tr>
 <tr><td style="background-color:#f8fafc;padding:13px 26px;border-top:1px solid #e2e8f0;font-size:11.2px;color:#64748b;">
-<strong>说明：</strong>本简报由 GitHub Actions 云端自动生成，所有估值分位、EV/EBIT、股东回报率与逃顶图形均基于公开财报与行情实时运算，仅供个人研究参考，不构成投资建议。
+<strong>说明：</strong>本简报由 GitHub Actions 云端自动生成，所有 5 年历史 PE/PB 分位、股东回报率与逃顶图形均基于公开财报与行情实时运算，仅供个人研究参考，不构成投资建议。
 </td></tr>
 </table>
 </td></tr></table>
@@ -610,7 +610,7 @@ def main() -> int:
     (DATA_DIR / "latest_email_preview.html").write_text(html_body, encoding="utf-8")
     print(f"Built cloud email V2 HTML: {len(html_body.encode('utf-8'))/1024:.1f} KB")
 
-    subject = f"投资每日简报 · {now_cst.strftime('%Y年%m月%d日')}（0基础分历史估值/EV-EBIT + 高位逃顶预警 + ETF调仓）"
+    subject = f"投资每日简报 · {now_cst.strftime('%Y年%m月%d日')}（0基础分历史PE/PB分位 + 高位逃顶预警 + ETF调仓）"
     if os.environ.get("DRY_RUN") == "1":
         print("DRY_RUN=1, skipping SMTP send.")
         return 0
