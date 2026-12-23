@@ -491,67 +491,51 @@ def compute_metrics_and_chart(item: dict, bars: list, fund: dict):
     # 零基础分计分引擎（0 起步！无保底分！每一分都由真实指标加减）
     # ============================================================
 
-    # ===== 支柱 1：估值与企业价值（EV/EBIT + 历史 PE/PB 分位 + 绝对估值）（正向最高 +30，负向可扣至 -18） =====
+    # ===== 支柱 1：估值（5年自身历史 PE/PB 分位 + 传统绝对 PE/PB）（正向最高 +30，高估/亏损最多 -19） =====
     s_val = 0.0
-    if evebit_pct is not None:
-        if evebit_pct <= 10:
-            s_val += 10
-            reasons.append({"pillar": "企业价值/估值", "delta": 10, "kind": "pos", "text": f"EV/EBIT={evebit}x 处于自身5年历史倒数 {evebit_pct:.0f}%（≤10%极低位，含净现金/债务透视）"})
-        elif evebit_pct <= 25:
-            s_val += 6
-            reasons.append({"pillar": "企业价值/估值", "delta": 6, "kind": "pos", "text": f"EV/EBIT={evebit}x 处于自身5年历史 {evebit_pct:.0f}% 低位区"})
-        elif evebit_pct <= 40:
-            s_val += 3
-            reasons.append({"pillar": "企业价值/估值", "delta": 3, "kind": "pos", "text": f"EV/EBIT={evebit}x 处于自身5年历史 {evebit_pct:.0f}% 偏低区"})
-        elif evebit_pct >= 85:
-            s_val -= 6
-            reasons.append({"pillar": "企业价值/估值", "delta": -6, "kind": "neg", "text": f"EV/EBIT={evebit}x 处于自身5年历史 {evebit_pct:.0f}% 高估区（≥85%）"})
-        else:
-            reasons.append({"pillar": "企业价值/估值", "delta": 0, "kind": "neu", "text": f"EV/EBIT={evebit}x（自身5年历史 {evebit_pct:.0f}% 分位，中性）"})
-    if evebit is not None:
-        if 0 < evebit <= 8:
-            s_val += 6
-            cash_note = f"，EV/市值={ev_mcap:.2f} 账上净现金雄厚" if (ev_mcap and ev_mcap < 0.85) else ""
-            reasons.append({"pillar": "企业价值/估值", "delta": 6, "kind": "pos", "text": f"EV/EBIT 绝对值仅 {evebit}x（≤8x 深度便宜{cash_note}）"})
-        elif 8 < evebit <= 14:
-            s_val += 3
-            reasons.append({"pillar": "企业价值/估值", "delta": 3, "kind": "pos", "text": f"EV/EBIT 绝对值 {evebit}x（8–14x 合理偏低）"})
-        elif evebit > 35 or evebit < 0:
-            s_val -= 4
-            reasons.append({"pillar": "企业价值/估值", "delta": -4, "kind": "neg", "text": f"EV/EBIT = {evebit}x（过高或 EBIT 为负，缺乏企业价值安全边际）"})
-
     if pb_pct is not None:
         if pb_pct <= 10:
-            s_val += 7
-            reasons.append({"pillar": "企业价值/估值", "delta": 7, "kind": "pos", "text": f"PB={pb}x 处于自身5年历史倒数 {pb_pct:.0f}%（≤10%极低位，历史区间 {f.get('pb_min')}–{f.get('pb_max')}x）"})
+            s_val += 14
+            reasons.append({"pillar": "PE/PB估值", "delta": 14, "kind": "pos", "text": f"PB={pb}x 处于自身5年历史倒数 {pb_pct:.0f}%（≤10%极低位，历史区间 {f.get('pb_min')}–{f.get('pb_max')}x）"})
         elif pb_pct <= 25:
+            s_val += 9
+            reasons.append({"pillar": "PE/PB估值", "delta": 9, "kind": "pos", "text": f"PB={pb}x 处于自身5年历史 {pb_pct:.0f}% 低位区（历史区间 {f.get('pb_min')}–{f.get('pb_max')}x）"})
+        elif pb_pct <= 40:
             s_val += 4
-            reasons.append({"pillar": "企业价值/估值", "delta": 4, "kind": "pos", "text": f"PB={pb}x 处于自身5年历史 {pb_pct:.0f}% 低位区"})
+            reasons.append({"pillar": "PE/PB估值", "delta": 4, "kind": "pos", "text": f"PB={pb}x 处于自身5年历史 {pb_pct:.0f}% 偏低区"})
         elif pb_pct >= 85:
-            s_val -= 4
-            reasons.append({"pillar": "企业价值/估值", "delta": -4, "kind": "neg", "text": f"PB={pb}x 处于自身5年历史 {pb_pct:.0f}% 高位区（历史偏贵）"})
+            s_val -= 7
+            reasons.append({"pillar": "PE/PB估值", "delta": -7, "kind": "neg", "text": f"PB={pb}x 处于自身5年历史 {pb_pct:.0f}% 高估区（≥85%）"})
+        else:
+            reasons.append({"pillar": "PE/PB估值", "delta": 0, "kind": "neu", "text": f"PB={pb}x（自身5年历史 {pb_pct:.0f}% 分位，中性）"})
 
     if pe_pct is not None:
         if pe_pct <= 10:
-            s_val += 5
-            reasons.append({"pillar": "企业价值/估值", "delta": 5, "kind": "pos", "text": f"PE={pe}x 处于自身5年历史倒数 {pe_pct:.0f}%（≤10%极低位，历史区间 {f.get('pe_min')}–{f.get('pe_max')}x）"})
+            s_val += 12
+            reasons.append({"pillar": "PE/PB估值", "delta": 12, "kind": "pos", "text": f"PE={pe}x 处于自身5年历史倒数 {pe_pct:.0f}%（≤10%极低位，历史区间 {f.get('pe_min')}–{f.get('pe_max')}x）"})
         elif pe_pct <= 25:
+            s_val += 7
+            reasons.append({"pillar": "PE/PB估值", "delta": 7, "kind": "pos", "text": f"PE={pe}x 处于自身5年历史 {pe_pct:.0f}% 低位区（历史区间 {f.get('pe_min')}–{f.get('pe_max')}x）"})
+        elif pe_pct <= 40:
             s_val += 3
-            reasons.append({"pillar": "企业价值/估值", "delta": 3, "kind": "pos", "text": f"PE={pe}x 处于自身5年历史 {pe_pct:.0f}% 低位区"})
+            reasons.append({"pillar": "PE/PB估值", "delta": 3, "kind": "pos", "text": f"PE={pe}x 处于自身5年历史 {pe_pct:.0f}% 偏低区"})
         elif pe_pct >= 85:
-            s_val -= 4
-            reasons.append({"pillar": "企业价值/估值", "delta": -4, "kind": "neg", "text": f"PE={pe}x 处于自身5年历史 {pe_pct:.0f}% 高位区"})
+            s_val -= 7
+            reasons.append({"pillar": "PE/PB估值", "delta": -7, "kind": "neg", "text": f"PE={pe}x 处于自身5年历史 {pe_pct:.0f}% 高估区（≥85%）"})
+        else:
+            reasons.append({"pillar": "PE/PB估值", "delta": 0, "kind": "neu", "text": f"PE={pe}x（自身5年历史 {pe_pct:.0f}% 分位，中性）"})
 
-    # 传统绝对 PE / PB 轻权重辅助（保留传统视角但不一刀切）
-    if (pe is not None and 0 < pe <= 15) or (pb is not None and 0 < pb <= 1.2):
+    # 传统绝对 PE / PB 辅助（轻权重，不跨行业一刀切）
+    if pe is not None and 0 < pe <= 15:
         s_val += 2
-        reasons.append({"pillar": "企业价值/估值", "delta": 2, "kind": "pos", "text": f"传统绝对估值偏低（PE={pe if pe else '—'}x / PB={pb if pb else '—'}x，轻权重辅助）"})
-    elif item.get("csv_pe_loss") and evebit is None:
-        s_val -= 4
-        reasons.append({"pillar": "企业价值/估值", "delta": -4, "kind": "neg", "text": "当前亏损且无正 EBIT 保护"})
+        reasons.append({"pillar": "PE/PB估值", "delta": 2, "kind": "pos", "text": f"绝对 PE-TTM = {pe:.1f}x（≤15x，绝对估值便宜）"})
+    elif (pe is not None and pe > 60) or item.get("csv_pe_loss"):
+        s_val -= 5
+        reasons.append({"pillar": "PE/PB估值", "delta": -5, "kind": "neg", "text": f"当前绝对 PE {'亏损' if item.get('csv_pe_loss') else f'{pe:.1f}x（>60x偏贵）'}，缺乏盈利估值保护"})
 
-    if ev_mcap is not None and ev_mcap >= 1.45:
-        reasons.append({"pillar": "企业价值/估值", "delta": 0, "kind": "neu", "text": f"提示：EV/市值 = {ev_mcap:.2f}（净负债较高，需关注杠杆风险）"})
+    if pb is not None and 0 < pb <= 1.5:
+        s_val += 2
+        reasons.append({"pillar": "PE/PB估值", "delta": 2, "kind": "pos", "text": f"绝对 PB = {pb:.2f}x（≤1.5x，低市净率安全边际）"})
 
     s_val = round(s_val, 1)
 
@@ -660,7 +644,7 @@ def compute_metrics_and_chart(item: dict, bars: list, fund: dict):
         advice = f"高位过热或出现滞涨背离信号（{'；'.join(exit_tags[:3]) if exit_tags else '短期涨幅过大+RSI超买'}）。操作参考：严禁追高！持仓者建议上移止盈线至 5 日/10 日线或双顶颈线，一旦放量跌破即跑路。"
     elif total_score >= 58 and ud_ratio >= 1.2 and pos_52w <= 60:
         signal = "🎯 历史低估+吸筹买点"
-        advice = "同时满足「自身历史估值低位 / EV-EBIT便宜 / 股东回报优 / 低位大资金吸筹」多维共振！操作参考：可重点观察回踩 MA20 不破或温和放量突破整理平台时分批建仓。"
+        advice = "同时满足「自身5年历史 PE/PB 低分位 / 股东回报优 / 低位大资金吸筹」多维共振！操作参考：可重点观察回踩 MA20 不破或温和放量突破整理平台时分批建仓。"
     elif total_score >= 42 and ud_ratio >= 1.1:
         signal = "✅ 价值+筹码偏强"
         advice = "相对历史估值、股东回报与资金流向整体占优，适合纳入核心观察池逢回踩跟踪。"
@@ -826,7 +810,7 @@ def main() -> int:
         "fetched_count": len(results),
         "equity_count": len(equities),
         "etf_count": len(etfs),
-        "fundamentals_covered": sum(1 for r in equities if r["evebit"] is not None or r["pb_pct"] is not None),
+        "fundamentals_covered": sum(1 for r in equities if r["pe_pct"] is not None or r["pb_pct"] is not None),
         "market_summary": mkt_summary,
         "top_gainers_equities": sorted(equities, key=lambda x: x["chg_1d"], reverse=True)[:15],
         "top_losers_equities": sorted(equities, key=lambda x: x["chg_1d"])[:15],
