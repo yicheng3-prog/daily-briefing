@@ -2,8 +2,13 @@ name: Daily Investment Briefing & Public Chart Site
 
 on:
   schedule:
-    # 00:25 UTC = 08:25 Asia/Shanghai 每天准点云端运行（Mac关机也能照常执行）
-    - cron: '25 0 * * *'
+    # 三时段错峰防漏发（避开整点与 UTC 00:00-00:30 高峰，任一成功发送后当日加锁绝不重复）：
+    # 00:17 UTC = 08:17 北京时间（主触发）
+    # 00:43 UTC = 08:43 北京时间（备选 1）
+    # 01:11 UTC = 09:11 北京时间（备选 2，完全避开 00:xx UTC 拥堵时段）
+    - cron: '17 0 * * *'
+    - cron: '43 0 * * *'
+    - cron: '11 1 * * *'
   workflow_dispatch:
 
 permissions:
@@ -18,27 +23,46 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check daily dedup lock (skip if already sent today)
+        id: dedup
+        run: |
+          TODAY=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          echo "today=$TODAY" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "schedule" ] && [ -f data/last_sent_date.txt ]; then
+            LAST=$(tr -d '[:space:]' < data/last_sent_date.txt)
+            if [ "$LAST" = "$TODAY" ]; then
+              echo "Already sent for $TODAY, skipping duplicate schedule slot."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
       - name: Set up Python
+        if: steps.dedup.outputs.skip != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
       - name: Refresh 350+ Watchlist & Build Public Chart HTML
+        if: steps.dedup.outputs.skip != 'true'
         run: python3 scripts/refresh_and_build.py
 
       - name: Commit and Push Updated Public Chart Site (docs/)
+        if: steps.dedup.outputs.skip != 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add docs/ data/watchlist_latest.json
           if ! git diff --cached --quiet; then
-            git commit -m "chore: daily 350+ watchlist charts refresh ($(date -u +%Y-%m-%d))"
+            git commit -m "chore: daily 350+ watchlist charts refresh (${{ steps.dedup.outputs.today }})"
             git push
           else
-            echo "No changes to commit."
+            echo "No chart changes to commit."
           fi
 
       - name: Generate and Send Daily Briefing Email
+        if: steps.dedup.outputs.skip != 'true'
         env:
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
           SMTP_PORT: ${{ secrets.SMTP_PORT }}
@@ -47,3 +71,15 @@ jobs:
           RECIPIENTS: ${{ secrets.RECIPIENTS }}
           PUBLIC_SITE_URL: https://yicheng3-prog.github.io/daily-briefing/chart_report.html
         run: python3 scripts/cloud_daily_briefing.py
+
+      - name: Record daily sent lock (prevents duplicate sends)
+        if: steps.dedup.outputs.skip != 'true'
+        run: |
+          echo "${{ steps.dedup.outputs.today }}" > data/last_sent_date.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/last_sent_date.txt
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: mark daily briefing sent for ${{ steps.dedup.outputs.today }}"
+            git push
+          fi
