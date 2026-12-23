@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>0基础分 · 价值+EV/EBIT+股东回报+逃顶看图诊断系统</title>
+<title>0基础分 · 历史PE/PB分位 + 股东回报 + 逃顶看图诊断系统</title>
 <style>
   :root { --bg:#f1f5f9; --card:#ffffff; --border:#e2e8f0; --text:#0f172a; --muted:#64748b; --blue:#2563eb; --navy:#0f172a; }
   * { box-sizing:border-box; }
@@ -85,7 +85,7 @@
 <body>
 <div class="topbar">
   <div>
-    <h1>📊 350+ 自选股 · 0基础分（EV/EBIT + 历史估值分位 + 股东回报率 + 逃顶图形）</h1>
+    <h1>📊 350+ 自选股 · 0基础分（5年历史PE/PB分位 + 股东回报率 + 逃顶图形）</h1>
     <div class="meta" id="metaInfo">加载中...</div>
   </div>
   <div class="topbar-actions">
@@ -115,7 +115,8 @@
         <option value="score_desc">净评分（高 → 低）</option>
         <option value="score_asc">净评分（低/负分 → 高）</option>
         <option value="sh_desc">股东回报率（高 → 低）</option>
-        <option value="eb_asc">EV/EBIT 历史分位（最低优先）</option>
+        <option value="pb_asc">PB 5年历史分位（最低优先）</option>
+        <option value="pe_asc">PE 5年历史分位（最低优先）</option>
         <option value="chg_desc">今日涨幅（高 → 低）</option>
         <option value="chg_asc">今日跌幅（深 → 浅）</option>
         <option value="ud_desc">20日涨跌量比（高 → 低）</option>
@@ -180,20 +181,18 @@
     <div class="card" id="rulesSection">
       <h3 style="margin:0 0 8px 0;font-size:16px;color:#0f172a;">📖 0 基础分计分公式 + 高位逃顶图形规则说明书</h3>
       <p style="margin:0 0 10px 0;font-size:12.8px;color:#475569;">
-        本系统<strong>彻底取消基础分（从 0 分起步）</strong>：没有任何保底分数，完全按真实历史估值分位、EV/EBIT（含现金与负债）、股东回报率（分红+净回购-增发扣分）以及高位逃顶图形实时加减，<strong>净分范围约 -45 至 +100 分</strong>（负分直接代表高估/增发/顶部破位风险！）。
+        本系统<strong>彻底取消基础分（从 0 分起步）</strong>：没有任何保底分数，完全按个股自身 5 年历史 PE/PB 相对分位、传统绝对 PE/PB、股东回报率（分红+净回购-增发扣分）以及 6 大高位逃顶图形实时加减，<strong>净分范围约 -45 至 +100 分</strong>（负分直接代表高估/增发/顶部破位风险！）。
       </p>
       <table class="rules-table">
         <thead><tr><th style="width:18%;">维度（正向满分）</th><th style="width:24%;">核心指标</th><th>精确加减分规则</th></tr></thead>
         <tbody>
           <tr>
-            <td><strong>1. 企业价值与历史相对估值</strong><br><span style="color:#2563eb;font-weight:700;">正向最高 +30 分</span></td>
-            <td><strong>EV/EBIT</strong>（穿透净现金/债务）+ <strong>5年自身历史 PE/PB/EV-EBIT 分位</strong> + 传统绝对 PE/PB</td>
+            <td><strong>1. 历史相对 PE / PB 估值</strong><br><span style="color:#2563eb;font-weight:700;">正向最高 +30 分</span></td>
+            <td><strong>自身 5 年历史 PB/PE 分位</strong>（核心）+ 传统绝对 PE/PB（辅助）</td>
             <td>
-              • <strong>EV/EBIT 自身5年历史分位</strong>：倒数 ≤10% (<strong>+10分</strong>)、10–25% (+6)、25–40% (+3)、≥85% (<strong>-6分</strong>)<br>
-              • <strong>EV/EBIT 绝对水平</strong>：0–8x (<strong>+6分</strong>，自动透视账上净现金)、8–14x (+3)、&gt;35x 或负 EBIT (<strong>-4分</strong>)<br>
-              • <strong>PB 自身5年历史分位</strong>：倒数 ≤10% (<strong>+7分</strong>)、10–25% (+4)、≥85% (<strong>-4分</strong>)<br>
-              • <strong>PE 自身5年历史分位</strong>：倒数 ≤10% (<strong>+5分</strong>)、10–25% (+3)、≥85% (<strong>-4分</strong>)<br>
-              • 传统绝对 PE ≤15x 或 PB ≤1.2x 辅助 (+2分，轻权重，避免跨行业一刀切)
+              • <strong>PB 自身5年历史分位</strong>：倒数 ≤10% (<strong>+14分</strong>)、10–25% (<strong>+9分</strong>)、25–40% (+4)、≥85% (<strong>-7分</strong>)<br>
+              • <strong>PE 自身5年历史分位</strong>：倒数 ≤10% (<strong>+12分</strong>)、10–25% (<strong>+7分</strong>)、25–40% (+3)、≥85% (<strong>-7分</strong>)<br>
+              • <strong>传统绝对估值辅助</strong>：PE ≤15x (+2分)、PB ≤1.5x (+2分)；PE &gt;60x 或亏损 (<strong>-5分</strong>)
             </td>
           </tr>
           <tr>
@@ -287,7 +286,8 @@ function renderList() {
     if (sortBy === 'score_desc') return b.score - a.score;
     if (sortBy === 'score_asc') return a.score - b.score;
     if (sortBy === 'sh_desc') return (b.shareholder_yield ?? -999) - (a.shareholder_yield ?? -999);
-    if (sortBy === 'eb_asc') return (a.evebit_pct ?? 999) - (b.evebit_pct ?? 999);
+    if (sortBy === 'pb_asc') return (a.pb_pct ?? 999) - (b.pb_pct ?? 999);
+    if (sortBy === 'pe_asc') return (a.pe_pct ?? 999) - (b.pe_pct ?? 999);
     if (sortBy === 'chg_desc') return b.chg_1d - a.chg_1d;
     if (sortBy === 'chg_asc') return a.chg_1d - b.chg_1d;
     if (sortBy === 'ud_desc') return b.ud_vol_ratio - a.ud_vol_ratio;
@@ -351,17 +351,17 @@ function renderDetail() {
 
   const fmtPctRank = p => (p !== null && p !== undefined) ? `5年历史第 ${p.toFixed(0)}% 分位` : '历史分位暂无';
   document.getElementById('kpiGrid').innerHTML = [
-    ['EV / EBIT（含现金债务）', s.evebit !== null ? s.evebit.toFixed(1)+'x' : '—', fmtPctRank(s.evebit_pct)],
+    ['PE-TTM（绝对 / 5年历史）', s.pe !== null ? s.pe.toFixed(1)+'x' : '亏损/无', fmtPctRank(s.pe_pct)],
+    ['PB（绝对 / 5年历史）', s.pb !== null ? s.pb.toFixed(2)+'x' : '—', fmtPctRank(s.pb_pct)],
     ['总股东回报率', s.shareholder_yield !== null ? (s.shareholder_yield>0?'+':'')+s.shareholder_yield.toFixed(2)+'%' : '—',
       `分红 ${s.div_yield!==null?s.div_yield.toFixed(1)+'%':'—'} / 回购 ${s.buyback_yield!==null?(s.buyback_yield>0?'+':'')+s.buyback_yield.toFixed(1)+'%':'—'}`],
-    ['PE-TTM（绝对 / 历史）', s.pe !== null ? s.pe.toFixed(1)+'x' : '亏损/无', fmtPctRank(s.pe_pct)],
-    ['PB（绝对 / 历史）', s.pb !== null ? s.pb.toFixed(2)+'x' : '—', fmtPctRank(s.pb_pct)],
     ['52周价格分位', s.pos_52w.toFixed(1)+'%', `MA20: ${s.ma20} / MA60: ${s.ma60}`],
-    ['20日涨跌量比 (UD)', s.ud_vol_ratio.toFixed(2)+'x', `今日量比 ${s.vol_ratio.toFixed(2)}x · RSI ${s.rsi14}`],
+    ['20日涨跌量比 (UD)', s.ud_vol_ratio.toFixed(2)+'x', `大资金吸筹/出货比`],
+    ['今日量比 / RSI-14', s.vol_ratio.toFixed(2)+'x', `RSI-14 = ${s.rsi14}`],
   ].map(([k, v, sub]) => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div><div class="sub">${sub}</div></div>`).join('');
 
   const pillars = [
-    { name: '1. 企业价值与历史估值（EV/EBIT + 5年PE/PB分位）', val: s.score_val, max: 30, color: '#2563eb' },
+    { name: '1. PE/PB 自身5年历史相对估值（+绝对辅助）', val: s.score_val, max: 30, color: '#2563eb' },
     { name: '2. 股东回报率（分红 + 净回购 - 增发扣分）', val: s.score_sh, max: 20, color: '#0f766e' },
     { name: '3. 价格高低位与回踩位置', val: s.score_pos, max: 20, color: '#059669' },
     { name: '4. 筹码吸筹与高位逃顶图形（破位/双顶重罚）', val: s.score_chip, max: 30, color: '#7c3aed' },
@@ -522,7 +522,7 @@ function applyHash() {
   renderList(); renderDetail();
 }
 window.addEventListener('hashchange', applyHash);
-document.getElementById('metaInfo').textContent = `更新时间：${RAW_DATA.generated_at} ｜ 覆盖 ${STOCKS.length} 只标的（0基础分透明评分 · 含5年历史估值分位、EV/EBIT、股东回报率与6大逃顶图形）`;
+document.getElementById('metaInfo').textContent = `更新时间：${RAW_DATA.generated_at} ｜ 覆盖 ${STOCKS.length} 只标的（0基础分透明评分 · 含5年历史PE/PB分位、股东回报率与6大逃顶图形）`;
 applyHash();
 </script>
 </body>
