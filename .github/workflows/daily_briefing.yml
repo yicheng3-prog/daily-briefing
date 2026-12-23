@@ -2,7 +2,7 @@ name: Daily Investment Briefing & Public Chart Site
 
 on:
   schedule:
-    # 三时段错峰防漏发（全部避开整点，前两道落在空闲的 UTC 23:xx，让您 8 点起床前即可收到；当日发完自动加锁绝不重复）：
+    # 三时段错峰防漏发（避开 UTC 00:00 高峰，8 点起床前送达；当日发完自动加锁绝不重复）：
     # 23:17 UTC = 07:17 北京时间（主触发）
     # 23:43 UTC = 07:43 北京时间（备选 1）
     # 00:17 UTC = 08:17 北京时间（备选 2）
@@ -44,24 +44,24 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Refresh 350+ Watchlist & Build Public Chart HTML
+      - name: Refresh 350+ Watchlist, Fundamentals & Public Chart HTML
         if: steps.dedup.outputs.skip != 'true'
         run: python3 scripts/refresh_and_build.py
 
-      - name: Commit and Push Updated Public Chart Site (docs/)
+      - name: Commit and Push Updated Public Chart Site & Fundamentals Cache
         if: steps.dedup.outputs.skip != 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/ data/watchlist_latest.json
+          git add docs/ data/watchlist_latest.json data/fundamentals_cache.json
           if ! git diff --cached --quiet; then
-            git commit -m "chore: daily 350+ watchlist charts refresh (${{ steps.dedup.outputs.today }})"
+            git commit -m "chore: daily 350+ watchlist & chart refresh (${{ steps.dedup.outputs.today }})"
             git push
           else
             echo "No chart changes to commit."
           fi
 
-      - name: Generate and Send Daily Briefing Email
+      - name: Generate and Send Daily Briefing Email (with ETF Rebalancing Diff)
         if: steps.dedup.outputs.skip != 'true'
         env:
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
@@ -72,14 +72,14 @@ jobs:
           PUBLIC_SITE_URL: https://yicheng3-prog.github.io/daily-briefing/chart_report.html
         run: python3 scripts/cloud_daily_briefing.py
 
-      - name: Record daily sent lock (prevents duplicate sends)
+      - name: Record daily sent lock & ETF holdings snapshot
         if: steps.dedup.outputs.skip != 'true'
         run: |
           echo "${{ steps.dedup.outputs.today }}" > data/last_sent_date.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/last_sent_date.txt
+          git add data/last_sent_date.txt data/etf_holdings_snapshot.json
           if ! git diff --cached --quiet; then
-            git commit -m "chore: mark daily briefing sent for ${{ steps.dedup.outputs.today }}"
+            git commit -m "chore: save sent lock & ETF holdings snapshot (${{ steps.dedup.outputs.today }})"
             git push
           fi
