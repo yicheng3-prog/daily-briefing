@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
 """
-云端每日投资简报生成器与 SMTP 自动投递脚本（V2 升级版）：
-  1. 0 基础分 + 5年历史 PE/PB/EV-EBIT 分位 + 股东回报率（分红+净回购-增发扣分）
-  2. 6 大经典高位逃顶/跑路图形预警（双顶M头破位、二次破位、高位巨量长阴、顶背离、机构连续派发、高位死叉）
-  3. Substack & YouTube 严格近 14 天过滤（超两周未更新自动折叠为底部一行，不刷屏旧文）
-  4. 10 只主动 ETF 每日持仓表抓取 + 自动对比昨日快照，重点突出「真实增减仓/新进/清仓调仓」
+云端每日投资简报生成器与 SMTP 自动投递脚本（V3 升级版）：
+  1. 0 基础分 + 5年历史 PE/PB 分位 + 股东回报率 + 6 大经典高位逃顶图形 + 近 1 周排名飙升/骤降/高位降温追踪
+  2. 零 Token 纯 Python 直连抓取 WorkBuddy 港股看板（?sharecode=B427P6J7SH）：
+     - 近 5 个交易日港股高占比回购 & 重要股东/产业资本增持（严格剔除单日 <50万港元、港股市值 <7亿港元及托管借贷噪音）
+     - 自动匹配腾讯实时港股市值 + 东方财富港股 F10 一句话主营业务介绍（持久化缓存）
+     - 自动提取当期《中国市场日度复盘（A+港股）》《美国市场日度复盘》核心结论与要点 + 最新《深度周报》摘要
+     - 提供增持/回购、每日日报（含当期全文直链）、每周复盘、深度周报一键直达链接
+  3. Substack & YouTube 严格近 14 天过滤；10 只主动 ETF 每日持仓股数对比抓真实调仓
+  4. 全局严禁包含任何雪球（Xueqiu）内容或链接
 """
 
+import base64
+from collections import defaultdict
 import datetime
 import email.utils
+import gzip
 import html
+import http.cookiejar
 import json
 import os
 import pathlib
@@ -17,8 +25,10 @@ import re
 import smtplib
 import ssl
 import sys
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from email.header import Header
 from email.mime.text import MIMEText
@@ -28,12 +38,37 @@ REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
 DATA_DIR = REPO_DIR / "data"
 SNAP_PATH = DATA_DIR / "watchlist_latest.json"
 ETF_SNAP_PATH = DATA_DIR / "etf_holdings_snapshot.json"
+HK_PROF_CACHE_PATH = DATA_DIR / "hk_company_profiles.json"
 PUBLIC_URL = os.environ.get("PUBLIC_SITE_URL", "https://yicheng3-prog.github.io/daily-briefing/chart_report.html").rstrip("/")
+
+WB_BASE_URL = os.environ.get("WB_BASE_URL", "https://stock-52w-high-dashboard-72044.app.workbuddy.host").rstrip("/")
+WB_SHARECODE = os.environ.get("WB_SHARECODE", "B427P6J7SH").strip()
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "Accept": "*/*",
 }
+
+HK_BIZ_FALLBACK = {
+    "02460": "[食物饮品] 中国包装饮用水及饮料龙头企业，拥有“怡宝”等核心饮用水及茶饮品牌",
+    "09611": "[资讯科技器材] 全球领先的智能手机、平板电脑及 AIoT 智能硬件 ODM 研发与制造服务商",
+    "00861": "[软件服务] 神州数码控股旗下大数据、智慧供应链及政企数字化软件科技服务提供商",
+    "01065": "[公用事业] 主营污水处理、自来水供水、再生水利用及环保新能源特许经营业务",
+    "01288": "[银行] 中国四大国有大型商业银行之一，提供全面公司金融、零售银行及三农金融服务",
+    "06058": "[其他金融] 兴业证券旗下香港综合投融资平台，主营证券经纪、企业融资、资管及固定收益业务",
+    "00345": "[食物饮品] 主营植物蛋白饮品（维他奶豆奶）及即饮茶（维他柠檬茶等）的研发、生产与全球分销",
+    "01837": "[食物饮品] 中国天然健康食品龙头企业，主营谷物营养粉、食养冲调食品的研发生产与全渠道销售",
+    "00700": "[软件服务] 中国互联网科技龙头，主营社交平台（微信/QQ）、网络游戏、数字广告、金融科技及云计算",
+    "09988": "[专业零售] 全球领先的电商与云计算集团，主营淘宝天猫电商、国际数字商业、阿里云及菜鸟物流",
+    "03690": "[软件服务] 中国本地生活服务电商龙头，主营餐饮外卖、到店酒旅、美团闪购及社区即时零售业务",
+    "01810": "[资讯科技器材] 全球领先的智能手机、IoT 消费电子及智能电动汽车研发制造商",
+}
+
+PRIME_BROKER_KEYWORDS = (
+    "JPMORGAN", "MORGAN STANLEY", "CITIGROUP", "GOLDMAN SACHS", "UBS ", "UBS AG",
+    "BNP PARIBAS", "MERRILL LYNCH", "BARCLAYS", "DEUTSCHE BANK", "HSBC HOLDINGS",
+    "SOCIETE GENERALE", "NOMURA", "CLSA", "MACQUARIE",
+)
 
 SUBSTACK_AUTHORS = [
     ("jingshu (Value Guinea)", "https://jingshu.substack.com/", "https://jingshu.substack.com/feed"),
@@ -74,10 +109,33 @@ YOUTUBE_CREATORS = [
 ]
 
 
-def http_get(url: str, timeout: int = 12) -> str:
-    req = urllib.request.Request(url, headers=HEADERS)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", "replace")
+def make_ssl_ctx():
+    ctx = ssl.create_default_context()
+    if sys.platform == "darwin" and os.path.exists("/etc/ssl/cert.pem"):
+        try:
+            ctx = ssl.create_default_context(cafile="/etc/ssl/cert.pem")
+        except Exception:
+            pass
+    return ctx
+
+
+SSL_CTX = make_ssl_ctx()
+
+
+def http_get_bytes(url: str, timeout: int = 20, opener=None) -> bytes:
+    hdrs = dict(HEADERS)
+    hdrs["Accept-Encoding"] = "gzip"
+    req = urllib.request.Request(url, headers=hdrs)
+    resp = opener.open(req, timeout=timeout) if opener else urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX)
+    with resp:
+        raw = resp.read()
+        if "gzip" in (resp.headers.get("Content-Encoding") or "").lower():
+            raw = gzip.decompress(raw)
+        return raw
+
+
+def http_get(url: str, timeout: int = 14, encoding: str = "utf-8", opener=None) -> str:
+    return http_get_bytes(url, timeout=timeout, opener=opener).decode(encoding, "replace")
 
 
 def clean_html_text(s: str, max_len: int = 150) -> str:
@@ -85,8 +143,18 @@ def clean_html_text(s: str, max_len: int = 150) -> str:
         return ""
     txt = re.sub(r"<[^>]+>", " ", s)
     txt = html.unescape(txt)
+    txt = re.sub(r"雪球|xueqiu", "", txt, flags=re.I)
     txt = re.sub(r"\s+", " ", txt).strip()
-    return (txt[:max_len].rstrip() + "…") if len(txt) > max_len else txt
+    return (txt[:max_len].rstrip() + "…") if (max_len and len(txt) > max_len) else txt
+
+
+def wb_view_link(view: str) -> str:
+    return f"{WB_BASE_URL}/?sharecode={WB_SHARECODE}&v={view}"
+
+
+def wb_file_link(rel_path: str) -> str:
+    encoded = "/".join(urllib.parse.quote(seg) for seg in rel_path.lstrip("/").split("/"))
+    return f"{WB_BASE_URL}/{encoded}?sharecode={WB_SHARECODE}"
 
 
 def slink(code: str, label: str) -> str:
@@ -95,6 +163,437 @@ def slink(code: str, label: str) -> str:
         f'style="color:#1d4ed8;text-decoration:none;border-bottom:1px dashed #93c5fd;font-weight:700;">'
         f"{html.escape(label)}</a>"
     )
+
+
+def fmt_hkd_amt(v_hkd: float) -> str:
+    if v_hkd is None:
+        return "—"
+    if abs(v_hkd) >= 1e8:
+        return f"{v_hkd / 1e8:.2f}亿港元"
+    return f"{v_hkd / 1e4:.1f}万港元"
+
+
+def summarize_hk_biz(code: str, gsjs: str, sshy: str) -> str:
+    if code in HK_BIZ_FALLBACK:
+        return HK_BIZ_FALLBACK[code]
+    s = re.sub(r"\s+", " ", (gsjs or "")).strip()
+    s = re.sub(r"[，,]?连同其(?:综合)?附属公司统称(?:为)?[（(][^）)]*[）)]", "", s)
+    s = re.sub(r"[（(][^）)]*股份代号[^）)]*[）)]", "", s)
+    s = re.sub(r"[（(]统称[「“'‘]?本集团[」”'’]?[）)]", "", s)
+    sents = [
+        x.strip()
+        for x in re.split(r"[。！？\n]", s)
+        if len(x.strip()) >= 10 and not re.search(r"投资控股(?:有限)?公司$", x.strip())
+    ]
+    chosen = ""
+    strong_keys = ("主营业务", "主要从事", "主要经营", "专注于", "解决方案", "提供商", "供应商", "制造商", "开发商", "服务商", "研发、生产", "经营产业", "经营铁路", "商业银行", "外延")
+    for st in sents:
+        if any(k in st for k in strong_keys):
+            chosen = st
+            break
+    if not chosen and sents:
+        chosen = sents[0]
+    if len(chosen) > 82:
+        chosen = chosen[:80].rstrip("，,、 ") + "…"
+    tag = f"[{sshy}] " if sshy else ""
+    return (tag + chosen) if chosen else (f"[{sshy}] 港交所主板上市公司" if sshy else "港交所上市公司")
+
+
+def fetch_hk_quotes_batch(codes: list) -> dict:
+    """Batch-fetch live HK market cap (港股市值 & 总市值 in 亿港元) via Tencent Finance."""
+    out = {}
+    for i in range(0, len(codes), 40):
+        batch = codes[i:i + 40]
+        if not batch:
+            continue
+        q = ",".join(f"r_hk{c}" for c in batch)
+        try:
+            raw = http_get(f"https://qt.gtimg.cn/q={q}", timeout=12, encoding="gbk")
+            for line in raw.strip().splitlines():
+                ps = line.split("~")
+                if len(ps) > 46:
+                    c = ps[2].strip()
+                    try:
+                        hk_mc = float(ps[44] or 0)
+                        tot_mc = float(ps[45] or 0)
+                        price = float(ps[3] or 0)
+                    except Exception:
+                        hk_mc, tot_mc, price = 0.0, 0.0, 0.0
+                    out[c] = {"name_qt": ps[1].strip(), "price": price, "hk_mc": hk_mc, "tot_mc": tot_mc}
+        except Exception:
+            continue
+    return out
+
+
+def ensure_hk_biz_profiles(codes: list) -> dict:
+    """Load cached 1-sentence HK company business descriptions and fetch any missing ones from Eastmoney HK F10."""
+    cache = {}
+    if HK_PROF_CACHE_PATH.exists():
+        try:
+            cache = json.loads(HK_PROF_CACHE_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            cache = {}
+
+    for c, desc in HK_BIZ_FALLBACK.items():
+        if c not in cache or len(cache.get(c, "")) < 15:
+            cache[c] = desc
+
+    missing = [c for c in codes if not cache.get(c)]
+    if missing:
+        def fetch_one(c):
+            for _ in range(2):
+                try:
+                    u = f"https://emweb.securities.eastmoney.com/PC_HKF10/CompanyProfile/PageAjax?code={c}"
+                    j = json.loads(http_get(u, timeout=10))
+                    g = j.get("gszl") or {}
+                    sshy = (g.get("sshy") or "").strip()
+                    gsjs = (g.get("gsjs") or "").strip()
+                    if gsjs or sshy:
+                        return c, summarize_hk_biz(c, gsjs, sshy)
+                except Exception:
+                    continue
+            return c, HK_BIZ_FALLBACK.get(c, "")
+
+        with ThreadPoolExecutor(max_workers=5) as ex:
+            for c, desc in ex.map(fetch_one, missing):
+                if desc:
+                    cache[c] = desc
+
+        try:
+            HK_PROF_CACHE_PATH.write_text(json.dumps(cache, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+    return cache
+
+
+def parse_daily_review_html(raw_html: str) -> dict:
+    """Extract clean TL;DR / 结论先行 summary, badges, and core events from standalone daily-review HTML."""
+    clean = re.sub(r"<(style|script)[^>]*>.*?</\1>", "", raw_html or "", flags=re.S | re.I)
+
+    def strip_tags(s: str) -> str:
+        t = re.sub(r"<[^>]+>", "", s or "")
+        t = html.unescape(t)
+        t = re.sub(r"雪球|xueqiu", "", t, flags=re.I)
+        return re.sub(r"\s+", " ", t).strip()
+
+    badges = []
+    hm = re.search(r"<header[^>]*>(.*?)</header>", clean, re.S | re.I)
+    if hm:
+        for bm in re.findall(r'<span[^>]*class="[^"]*badge[^"]*"[^>]*>(.*?)</span>', hm.group(1), re.S | re.I):
+            bt = strip_tags(bm)
+            if bt:
+                badges.append(bt)
+
+    lead = ""
+    bullets = []
+    tm = re.search(r'<(?:section|div)[^>]*class="[^"]*tldr[^"]*"[^>]*>(.*?)</(?:section|div)>', clean, re.S | re.I)
+    if tm:
+        tb = tm.group(1)
+        pm = re.search(r"<p[^>]*>(.*?)</p>", tb, re.S | re.I)
+        if pm:
+            lead = strip_tags(pm.group(1))
+        for lm in re.findall(r"<li[^>]*>(.*?)</li>", tb, re.S | re.I):
+            lt = strip_tags(lm)
+            if lt:
+                bullets.append(lt)
+        if not bullets and "①" in lead:
+            parts = re.split(r"(?=[①②③④⑤⑥])", lead)
+            lead = parts[0].strip()
+            bullets = [p.strip() for p in parts[1:] if p.strip()]
+        # Keep lead concise if it packed multiple paragraphs
+        if len(lead) > 260 and "指数层面：" in lead:
+            lead = lead.split("指数层面：", 1)[0].strip()
+
+    events = []
+    ev_sec = re.search(r"核心事件影响.*?(?=<h2|</main|</body|$)", clean, re.S | re.I)
+    if ev_sec:
+        for ehm in re.findall(r"<h3[^>]*>(.*?)</h3>", ev_sec.group(0), re.S | re.I):
+            et = strip_tags(ehm)
+            if et:
+                events.append(et)
+
+    return {
+        "badges": badges[:4],
+        "lead": lead[:320] + ("…" if len(lead) > 320 else ""),
+        "bullets": [b[:210] + ("…" if len(b) > 210 else "") for b in bullets[:4]],
+        "events": [e[:160] + ("…" if len(e) > 160 else "") for e in events[:4]],
+    }
+
+
+def fetch_workbuddy_bundle(watchlist_codes: set) -> dict:
+    """
+    Zero-Token pure-Python HTTP crawler for WorkBuddy dashboard (?sharecode=...).
+    Fetches 5-day HK buyback/increase data + latest CN/US daily review summaries + weekly report link.
+    """
+    res = {
+        "ok": False,
+        "window_5d": "",
+        "buybacks_core": [],
+        "buybacks_pulse": [],
+        "increases": [],
+        "cn_review": None,
+        "us_review": None,
+        "weekly_note": None,
+        "links": {
+            "corpact": wb_view_link("corpact"),
+            "dailyreview": wb_view_link("dailyreview"),
+            "weeklyreview": wb_view_link("weeklyreview"),
+            "weeklynotes": wb_view_link("weeklynotes"),
+        },
+    }
+    cj = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPCookieProcessor(cj),
+        urllib.request.HTTPSHandler(context=SSL_CTX),
+    )
+
+    corp_act = None
+    daily_rev_idx = None
+    weekly_notes_idx = None
+
+    # 1. Fetch main static bundle once (sets __wb_rsc cookie and provides merged CORP_ACT incl. HKEX DI!)
+    local_override = os.environ.get("WB_LOCAL_HTML", "").strip()
+    try:
+        if local_override and os.path.exists(local_override):
+            dash_html = pathlib.Path(local_override).read_text(encoding="utf-8", errors="replace")
+        else:
+            dash_html = http_get(f"{WB_BASE_URL}/?sharecode={WB_SHARECODE}", timeout=45, opener=opener)
+
+        def inflate_blob(key: str):
+            m = re.search(r'"' + re.escape(key) + r'":"([A-Za-z0-9+/=]+)"', dash_html)
+            if not m:
+                return None
+            return json.loads(zlib.decompress(base64.b64decode(m.group(1))).decode("utf-8"))
+
+        corp_act = inflate_blob("CORP_ACT")
+        daily_rev_idx = inflate_blob("DAILY_REVIEW")
+        weekly_notes_idx = inflate_blob("WEEKLY_NOTES")
+    except Exception as e:
+        print(f"WARN: main bundle fetch failed ({e}), trying standalone JSON endpoints...")
+
+    # Fallback / refresh lightweight JSON indexes
+    if not corp_act:
+        try:
+            corp_act = json.loads(http_get(f"{WB_BASE_URL}/hk-corp-action.json?sharecode={WB_SHARECODE}", timeout=20, opener=opener))
+        except Exception:
+            corp_act = None
+
+    try:
+        fresh_dr = json.loads(http_get(f"{WB_BASE_URL}/daily-review.json?sharecode={WB_SHARECODE}", timeout=15, opener=opener))
+        if fresh_dr and fresh_dr.get("markets"):
+            daily_rev_idx = fresh_dr
+    except Exception:
+        pass
+
+    if not weekly_notes_idx:
+        try:
+            weekly_notes_idx = json.loads(http_get(f"{WB_BASE_URL}/weekly-notes.json?sharecode={WB_SHARECODE}", timeout=15, opener=opener))
+        except Exception:
+            weekly_notes_idx = None
+
+    # 2. Process 5-day HK Buyback & Insider Increase data
+    if corp_act and corp_act.get("records"):
+        recs = corp_act["records"]
+        # Use latest 5 HK execution trading days for buybacks, and latest 5 weekday disclosure days for DI filings
+        hk_exec_days = sorted(
+            {(r.get("execDate") or "")[:10] for r in recs if r.get("kind") == "buyback" and r.get("mkt") == "HK" and r.get("execDate")},
+            reverse=True,
+        )[:5]
+        disc_days = sorted(
+            {(r.get("discAt") or "")[:10] for r in recs if r.get("discAt")},
+            reverse=True,
+        )[:6]  # allow 6 calendar disclosure dates in case Saturday had a late DI filing
+        if hk_exec_days:
+            res["window_5d"] = f"{hk_exec_days[-1]} ~ {hk_exec_days[0]}（近 5 个港股交易日）"
+        min_exec_cutoff = hk_exec_days[-1] if hk_exec_days else ""
+
+        filtered = []
+        for r in recs:
+            if r.get("tblWarn") or r.get("amtWarn") or r.get("amtShared") == 2:
+                continue
+            # Exclude custodian/prime-broker securities lending reasonCode 1104
+            if str(r.get("reasonCode") or "") == "1104":
+                continue
+            code = str(r.get("code") or "").strip()
+            if not re.fullmatch(r"\d{5}", code):
+                continue
+            kind = r.get("kind")
+            ex_d = (r.get("execDate") or "")[:10]
+            ds_d = (r.get("discAt") or "")[:10]
+            if kind == "buyback":
+                if ex_d not in hk_exec_days:
+                    continue
+            else:
+                if ds_d not in disc_days[:5] and ex_d not in hk_exec_days:
+                    continue
+            filtered.append(r)
+
+        cand_codes = sorted({r["code"] for r in filtered if (r.get("amountHkd") or 0) >= 400_000})
+        qt_map = fetch_hk_quotes_batch(cand_codes)
+
+        by_ck = defaultdict(list)
+        for r in filtered:
+            by_ck[(r["code"], r["kind"])].append(r)
+
+        buybacks_all = []
+        increases_all = []
+        for (code, kind), arr in by_ck.items():
+            q = qt_map.get(code) or {}
+            hk_mc = q.get("hk_mc") or 0.0
+            tot_mc = q.get("tot_mc") or 0.0
+            # Strict Market Cap Filter: >= 7.0 亿港币 (700M HKD)
+            if hk_mc < 7.0 or tot_mc < 7.0:
+                continue
+
+            # Exclude pure prime-broker investment bank filings on increase side
+            holders = sorted({
+                h.strip()
+                for r in arr
+                for h in (r.get("holders") or ([r["holder"]] if r.get("holder") else []))
+                if h and h.strip()
+            })
+            if kind != "buyback" and holders:
+                non_pb = [h for h in holders if not any(pk in h.upper() for pk in PRIME_BROKER_KEYWORDS)]
+                if not non_pb:
+                    continue
+                holders = non_pb
+
+            day_amt = defaultdict(float)
+            day_turn = {}
+            is_a_share_leg = any("- A股" in (r.get("name") or "") or r.get("mkt") == "OV" for r in arr)
+            pct_after = None
+            pdfs = []
+            for r in arr:
+                amt = r.get("amountHkd")
+                if amt is None or amt <= 0:
+                    continue
+                d = (r.get("execDate") or (r.get("discAt") or "")[:10])
+                day_amt[d] += float(amt)
+                if r.get("mkt") == "HK" and r.get("turnover") and "- A股" not in (r.get("name") or ""):
+                    day_turn[d] = float(r["turnover"])
+                if r.get("pctAfter") is not None:
+                    pct_after = max(pct_after or 0.0, float(r["pctAfter"]))
+                if r.get("pdf"):
+                    p = r["pdf"]
+                    if p.startswith("/"):
+                        p = "https://www1.hkexnews.hk" + p
+                    pdfs.append(p)
+
+            # Strict Single-Day Amount Filter: ignore any day < 500,000 HKD (50万港币)
+            valid_days = {d: a for d, a in day_amt.items() if a >= 500_000}
+            if not valid_days:
+                continue
+
+            hk_days = [d for d in valid_days if d in day_turn and day_turn[d] > 0]
+            tot_5d = sum(valid_days.values())
+            hk_5d = sum(valid_days[d] for d in hk_days)
+            turn_5d = sum(day_turn[d] for d in hk_days)
+            w_pct = (hk_5d / turn_5d * 100.0) if turn_5d > 0 else None
+            max_pct = max((valid_days[d] / day_turn[d] * 100.0 for d in hk_days), default=None)
+            avg_turn = (turn_5d / len(hk_days)) if hk_days else 0.0
+            latest_d = max(valid_days.keys())
+            latest_amt = valid_days[latest_d]
+            latest_pct = (latest_amt / day_turn[latest_d] * 100.0) if (latest_d in day_turn and day_turn[latest_d] > 0) else None
+            mcap_pct = (hk_5d / (hk_mc * 1e8) * 100.0) if (hk_mc > 0 and hk_5d > 0) else 0.0
+
+            clean_name = q.get("name_qt") or re.sub(r"\s*-\s*[HWAＢB]股.*$", "", arr[0].get("name") or code).strip()
+            item = {
+                "code": code,
+                "name": clean_name,
+                "in_watchlist": code in watchlist_codes,
+                "hk_mc": round(hk_mc, 1),
+                "tot_mc": round(tot_mc, 1),
+                "days": len(valid_days),
+                "tot_5d": tot_5d,
+                "w_pct": round(w_pct, 2) if w_pct is not None else None,
+                "max_pct": round(max_pct, 2) if max_pct is not None else None,
+                "latest_d": latest_d,
+                "latest_amt": latest_amt,
+                "latest_pct": round(latest_pct, 2) if latest_pct is not None else None,
+                "avg_turn": avg_turn,
+                "mcap_pct": round(mcap_pct, 2),
+                "holders": holders,
+                "pct_after": pct_after,
+                "is_a_share_leg": is_a_share_leg,
+                "pdf": pdfs[0] if pdfs else wb_view_link("corpact"),
+            }
+            if kind == "buyback":
+                if w_pct is not None and w_pct >= 12.0:
+                    buybacks_all.append(item)
+            else:
+                increases_all.append(item)
+
+        # Core worth-watching buybacks: multi-day (>=2 days) OR 5-day buyback >= 200万港元, sorted by 5-day % of turnover
+        core_bb = sorted(
+            [x for x in buybacks_all if x["days"] >= 2 or x["tot_5d"] >= 2_000_000],
+            key=lambda x: (1 if x["in_watchlist"] and x["w_pct"] >= 20 else 0, x["w_pct"]),
+            reverse=True,
+        )[:12]
+        core_codes = {x["code"] for x in core_bb}
+        pulse_bb = sorted(
+            [x for x in buybacks_all if x["code"] not in core_codes and x["w_pct"] >= 30.0],
+            key=lambda x: x["w_pct"],
+            reverse=True,
+        )[:6]
+
+        # Rank increases: H-share market increases with valid ratio or large strategic block first
+        inc_top = sorted(
+            increases_all,
+            key=lambda x: (
+                0 if x["is_a_share_leg"] else 1,
+                1 if x["in_watchlist"] else 0,
+                min(x["w_pct"] or 0, 250.0),
+                x["tot_5d"],
+            ),
+            reverse=True,
+        )[:8]
+
+        need_prof_codes = sorted({x["code"] for x in (core_bb + inc_top)})
+        prof_map = ensure_hk_biz_profiles(need_prof_codes)
+        for x in core_bb + inc_top:
+            x["biz"] = prof_map.get(x["code"]) or "港交所主板上市公司"
+
+        res["buybacks_core"] = core_bb
+        res["buybacks_pulse"] = pulse_bb
+        res["increases"] = inc_top
+        res["ok"] = True
+
+    # 3. Fetch & Summarize Latest CN and US Daily Reviews
+    if daily_rev_idx and daily_rev_idx.get("markets"):
+        for mk, key_out in [("cn", "cn_review"), ("us", "us_review")]:
+            items = ((daily_rev_idx["markets"].get(mk) or {}).get("items")) or []
+            if not items:
+                continue
+            latest = items[0]
+            rel_file = latest.get("file") or ""
+            if not rel_file:
+                continue
+            file_url = wb_file_link(rel_file)
+            try:
+                raw_dr_html = http_get(file_url, timeout=20, opener=opener)
+                parsed = parse_daily_review_html(raw_dr_html)
+                parsed["date"] = latest.get("date", "")
+                parsed["title"] = re.sub(r"雪球|xueqiu", "", latest.get("headline") or latest.get("title") or "", flags=re.I)
+                parsed["url"] = file_url
+                res[key_out] = parsed
+                res["ok"] = True
+            except Exception as e:
+                print(f"WARN: failed fetching daily review {rel_file}: {e}")
+
+    # 4. Latest Weekly Note metadata + direct link
+    if weekly_notes_idx and weekly_notes_idx.get("items"):
+        w0 = weekly_notes_idx["items"][0]
+        w_file = w0.get("file") or ""
+        res["weekly_note"] = {
+            "date": w0.get("date", ""),
+            "week": w0.get("week", ""),
+            "range": w0.get("range", ""),
+            "headline": re.sub(r"雪球|xueqiu", "", w0.get("headline") or "", flags=re.I),
+            "summary": re.sub(r"雪球|xueqiu", "", w0.get("summary") or "", flags=re.I),
+            "url": wb_file_link(w_file) if w_file else wb_view_link("weeklynotes"),
+        }
+
+    return res
 
 
 def fetch_indices():
@@ -179,9 +678,9 @@ def fetch_etf_full(ticker: str):
 
 
 def diff_etf_holdings(prev_h: dict, cur_h: dict):
-    """Detect real rebalancing: new entries, exits, and share-count changes >= 3% (or weight diff >= 0.4%)."""
+    """Detect real rebalancing: new entries, exits, and share-count changes >= 3% (or weight diff >= 0.5%)."""
     if not prev_h:
-        return None  # First baseline day
+        return None
     adds, cuts, news, exits = [], [], [], []
     for k, cur in cur_h.items():
         if k not in prev_h:
@@ -206,9 +705,11 @@ def diff_etf_holdings(prev_h: dict, cur_h: dict):
         if k not in cur_h and (pr.get("weight") or 0) >= 0.8:
             exits.append((pr.get("weight") or 0, f"🔴退出前排/清仓 {k} (原{pr['weight']:.2f}%)"))
 
-    news.sort(reverse=True); exits.sort(reverse=True); adds.sort(reverse=True); cuts.sort(reverse=True)
-    changes = [x[1] for x in news[:3] + exits[:3] + adds[:3] + cuts[:3]]
-    return changes
+    news.sort(reverse=True)
+    exits.sort(reverse=True)
+    adds.sort(reverse=True)
+    cuts.sort(reverse=True)
+    return [x[1] for x in news[:3] + exits[:3] + adds[:3] + cuts[:3]]
 
 
 def fetch_substack(author_tuple, now_ts):
@@ -272,30 +773,6 @@ def fetch_youtube(creator_tuple, now_ts):
         return {"name": name, "home": handle_url, "ok": False, "recent": False, "ts": 0, "last_date": "抓取超时"}
 
 
-def fetch_hk_buyback_news():
-    url = "https://news.google.com/rss/search?q=%E6%B8%AF%E8%82%A1+%E5%9B%9E%E8%B4%AD+%E6%B8%AF%E5%85%83+when:3d&hl=zh-CN&gl=CN&ceid=CN:zh-Hans"
-    items = []
-    try:
-        root = ET.fromstring(http_get(url, timeout=12))
-        for it in root.findall(".//item"):
-            title = (it.findtext("title") or "").strip()
-            link = (it.findtext("link") or "").strip()
-            pub = (it.findtext("pubDate") or "").strip()
-            if "雪球" in title or "xueqiu" in (title + link).lower():
-                continue
-            dt_str = ""
-            try:
-                dt_str = email.utils.parsedate_to_datetime(pub).strftime("%m-%d")
-            except Exception:
-                pass
-            items.append((dt_str, title, link))
-            if len(items) >= 7:
-                break
-    except Exception:
-        pass
-    return items
-
-
 def fmt_pct(v):
     if v is None:
         return "—"
@@ -308,7 +785,176 @@ def fmt_score(s):
     return f'<strong style="color:{col};">{"+" if s > 0 else ""}{s}分</strong>'
 
 
-def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk_news, now_cst):
+def render_wb_section(wb: dict) -> str:
+    links = wb["links"]
+    wn = wb.get("weekly_note")
+    wn_url = wn["url"] if wn else links["weeklynotes"]
+
+    nav_bar = (
+        '<div style="background-color:#f0fdfa;border:1px solid #99f6e4;border-radius:8px;padding:9px 12px;margin-bottom:12px;font-size:11.8px;color:#134e4a;">'
+        '<strong>🔗 外部研究看板一键直达（无需登录，点击直接打开对应视图查明细）：</strong><br>'
+        f'<a href="{html.escape(links["corpact"])}" style="display:inline-block;margin:5px 6px 2px 0;padding:3px 9px;background-color:#0f766e;color:#ffffff;text-decoration:none;border-radius:5px;font-weight:700;">🔄 港股增持/回购动态表</a>'
+        f'<a href="{html.escape(links["dailyreview"])}" style="display:inline-block;margin:5px 6px 2px 0;padding:3px 9px;background-color:#1d4ed8;color:#ffffff;text-decoration:none;border-radius:5px;font-weight:700;">▤ 每日日报（中/美日度复盘）</a>'
+        f'<a href="{html.escape(links["weeklyreview"])}" style="display:inline-block;margin:5px 6px 2px 0;padding:3px 9px;background-color:#7c3aed;color:#ffffff;text-decoration:none;border-radius:5px;font-weight:700;">📅 每周复盘（全球指数周表）</a>'
+        f'<a href="{html.escape(wn_url)}" style="display:inline-block;margin:5px 0 2px 0;padding:3px 9px;background-color:#b45309;color:#ffffff;text-decoration:none;border-radius:5px;font-weight:700;">📝 最新一期深度周报全文</a>'
+        '</div>'
+    )
+
+    # Part A: 5-day HK high-turnover-ratio buybacks
+    core_bb = wb.get("buybacks_core") or []
+    pulse_bb = wb.get("buybacks_pulse") or []
+    win_txt = html.escape(wb.get("window_5d") or "近 5 个交易日")
+
+    if core_bb:
+        bb_rows = []
+        for idx, b in enumerate(core_bb, 1):
+            wl_badge = ' <span style="background-color:#fef3c7;color:#92400e;padding:1px 5px;border-radius:4px;font-size:10.3px;font-weight:700;">⭐自选股</span>' if b["in_watchlist"] else ""
+            title_link = (
+                slink(b["code"], f'{b["name"]} ({b["code"]})')
+                if b["in_watchlist"]
+                else f'<a href="{html.escape(b["pdf"])}" style="color:#0f766e;font-weight:700;text-decoration:none;border-bottom:1px dashed #5eead4;">{html.escape(b["name"])} ({b["code"]})</a>'
+            )
+            # Highlight note explaining why this company stands out
+            notes = []
+            if b["days"] >= 4:
+                notes.append(f"🔥 近5日连续{b['days']}日持续护盘")
+            elif b["days"] >= 2:
+                notes.append(f"近5日出手{b['days']}日")
+            if b["mcap_pct"] >= 0.5:
+                notes.append(f"5日已扫走港股流通盘 {b['mcap_pct']:.2f}%")
+            if b["avg_turn"] >= 20_000_000:
+                notes.append(f"日均成交{fmt_hkd_amt(b['avg_turn'])}（高流动性主力真买盘）")
+            elif b["avg_turn"] < 3_500_000:
+                notes.append(f"⚠️ 日均成交仅{fmt_hkd_amt(b['avg_turn'])}（交投较清淡）")
+            else:
+                notes.append(f"日均成交{fmt_hkd_amt(b['avg_turn'])}")
+            note_str = " · ".join(notes)
+
+            ratio_col = "#b91c1c" if b["w_pct"] >= 50 else ("#0f766e" if b["w_pct"] >= 30 else "#0369a1")
+            mc_txt = f"{b['hk_mc']:.1f}亿" + (f" (总{b['tot_mc']:.0f}亿)" if b["tot_mc"] > b["hk_mc"] * 1.15 else "")
+            bb_rows.append(
+                f'<tr style="background-color:{"#f0fdf4" if (b["days"]>=3 and b["tot_5d"]>=10_000_000) else ("#ffffff" if idx%2==1 else "#f8fafc")};">'
+                f'<td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top;width:30%;">'
+                f'{idx}. {title_link}{wl_badge}<br>'
+                f'<span style="color:#64748b;font-size:10.8px;">港股市值：{mc_txt}港元 ｜ <a href="{html.escape(b["pdf"])}" style="color:#0f766e;">披露公告</a></span></td>'
+                f'<td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top;width:24%;">'
+                f'<strong style="color:{ratio_col};font-size:13px;">{b["w_pct"]:.1f}%</strong> '
+                f'<span style="color:#64748b;font-size:10.6px;">(最高{b["max_pct"]:.1f}%)</span><br>'
+                f'<span style="font-size:11px;color:#334155;">5日共 <strong>{fmt_hkd_amt(b["tot_5d"])}</strong>（{b["days"]}日）</span></td>'
+                f'<td style="padding:7px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top;">'
+                f'<div style="font-size:11.3px;color:#0f172a;font-weight:600;">{html.escape(note_str)}</div>'
+                f'<div style="font-size:11px;color:#475569;margin-top:2px;">主营：{html.escape(b["biz"])}</div></td></tr>'
+            )
+        bb_html = (
+            f'<div style="font-size:12px;font-weight:700;color:#065f46;margin:6px 0 6px 0;">'
+            f'🎯 近 5 日真正值得重点关注的高占比持续回购（{win_txt}｜已剔除单日 &lt;50万港元 &amp; 港股市值 &lt;7亿港元）</div>'
+            '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.8px;margin-bottom:8px;border:1px solid #cbd5e1;">'
+            '<thead><tr style="background-color:#ecfdf5;color:#065f46;text-align:left;">'
+            '<th style="padding:5px 8px;border-bottom:1px solid #a7f3d0;">公司 / 港股市值</th>'
+            '<th style="padding:5px 8px;border-bottom:1px solid #a7f3d0;">5日回购占成交额比 / 总额</th>'
+            '<th style="padding:5px 8px;border-bottom:1px solid #a7f3d0;">盘面关注点 &amp; 一句话主营业务</th>'
+            f'</tr></thead><tbody>{"".join(bb_rows)}</tbody></table>'
+        )
+        if pulse_bb:
+            p_txt = "；".join(
+                f'{html.escape(p["name"])}({p["code"]}，市值{p["hk_mc"]:.1f}亿，单日{fmt_hkd_amt(p["tot_5d"])}占成交 <strong>{p["w_pct"]:.1f}%</strong>，日均成交{fmt_hkd_amt(p["avg_turn"])})'
+                for p in pulse_bb
+            )
+            bb_html += f'<div style="font-size:11.1px;color:#64748b;margin-bottom:12px;">📌 另有近 5 日仅单日脉冲式高占比回购（多属日均成交较低品种，注意流动性）：{p_txt}。</div>'
+    else:
+        bb_html = '<div style="font-size:12px;color:#64748b;margin-bottom:10px;">今日暂未拉取到满足门槛的近 5 日港股回购记录，请点击上方按钮直查原网页。</div>'
+
+    # Part B: 5-day HK significant shareholder / industrial capital increases
+    incs = wb.get("increases") or []
+    if incs:
+        inc_rows = []
+        for idx, x in enumerate(incs, 1):
+            wl_badge = ' <span style="background-color:#fef3c7;color:#92400e;padding:1px 5px;border-radius:4px;font-size:10.3px;font-weight:700;">⭐自选股</span>' if x["in_watchlist"] else ""
+            title_link = (
+                slink(x["code"], f'{x["name"]} ({x["code"]})')
+                if x["in_watchlist"]
+                else f'<a href="{html.escape(x["pdf"])}" style="color:#1e40af;font-weight:700;text-decoration:none;border-bottom:1px dashed #93c5fd;">{html.escape(x["name"])} ({x["code"]})</a>'
+            )
+            if x["is_a_share_leg"]:
+                ratio_txt = '<span style="color:#64748b;">A股/场外增持</span>'
+            elif x["w_pct"] is None:
+                ratio_txt = '<span style="color:#64748b;">未披露均价</span>'
+            elif x["w_pct"] > 100.0:
+                ratio_txt = f'<strong style="color:#7c3aed;">{x["w_pct"]:.0f}%</strong><br><span style="color:#64748b;font-size:10.3px;">(定增配售/跨1%合并申报)</span>'
+            else:
+                ratio_txt = f'<strong style="color:#1d4ed8;font-size:12.6px;">{x["w_pct"]:.1f}%</strong>'
+
+            holder_str = " / ".join(x["holders"][:2]) if x["holders"] else "重要股东"
+            after_str = f"（增持后持仓 {x['pct_after']:.2f}%）" if x.get("pct_after") is not None else ""
+            inc_rows.append(
+                f'<tr style="background-color:{"#ffffff" if idx%2==1 else "#f8fafc"};">'
+                f'<td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top;width:28%;">'
+                f'{idx}. {title_link}{wl_badge}<br>'
+                f'<span style="color:#64748b;font-size:10.8px;">港股市值：{x["hk_mc"]:.1f}亿港元 ｜ <a href="{html.escape(x["pdf"])}" style="color:#1d4ed8;">DI申报</a></span></td>'
+                f'<td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top;width:24%;">'
+                f'<strong>{fmt_hkd_amt(x["tot_5d"])}</strong>（{x["days"]}日）<br>{ratio_txt}</td>'
+                f'<td style="padding:6px 8px;border-bottom:1px solid #e2e8f0;vertical-align:top;">'
+                f'<div style="font-size:11.3px;color:#1e3a8a;font-weight:600;">增持方：{html.escape(holder_str)}{html.escape(after_str)}</div>'
+                f'<div style="font-size:11px;color:#475569;margin-top:2px;">主营：{html.escape(x["biz"])}</div></td></tr>'
+            )
+        inc_html = (
+            '<div style="font-size:12px;font-weight:700;color:#1e3a8a;margin:10px 0 6px 0;">'
+            '🏛️ 近 5 日重要股东 / 实控人 / 产业资本增持精选（已剔除投行托管借贷变动、单日 &lt;50万及市值 &lt;7亿港元）</div>'
+            '<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.8px;margin-bottom:14px;border:1px solid #cbd5e1;">'
+            '<thead><tr style="background-color:#eff6ff;color:#1e3a8a;text-align:left;">'
+            '<th style="padding:5px 8px;border-bottom:1px solid #bfdbfe;">公司 / 港股市值</th>'
+            '<th style="padding:5px 8px;border-bottom:1px solid #bfdbfe;">5日增持额 / 占成交比</th>'
+            '<th style="padding:5px 8px;border-bottom:1px solid #bfdbfe;">增持主体 &amp; 一句话主营业务</th>'
+            f'</tr></thead><tbody>{"".join(inc_rows)}</tbody></table>'
+        )
+    else:
+        inc_html = ""
+
+    # Part C: Daily Review (CN & US) + Weekly Note Summary Cards
+    rev_cards = []
+    for icon, label, bg, bd, rev in [
+        ("🇨🇳", "中国市场日度复盘（A股 + 港股）", "#fffbeb", "#fde68a", wb.get("cn_review")),
+        ("🇺🇸", "美国市场日度复盘（美股）", "#f8fafc", "#cbd5e1", wb.get("us_review")),
+    ]:
+        if not rev:
+            continue
+        b_tags = " ｜ ".join(html.escape(x) for x in rev.get("badges", [])[:3])
+        bul_li = "".join(f'<li style="margin-bottom:3px;">{html.escape(b)}</li>' for b in rev.get("bullets", []))
+        ev_html = (
+            '<div style="margin-top:5px;padding-top:5px;border-top:1px dashed #cbd5e1;font-size:11.1px;color:#334155;">'
+            '<strong>⚡ 当日关键催化事件：</strong>' + " ； ".join(html.escape(e) for e in rev["events"][:3]) + '</div>'
+        ) if rev.get("events") else ""
+        rev_cards.append(
+            f'<div style="background-color:{bg};border:1px solid {bd};border-radius:8px;padding:10px 13px;margin-bottom:10px;font-size:11.7px;">'
+            f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">'
+            f'<strong style="font-size:13px;color:#0f172a;">{icon} {label} · {html.escape(rev.get("date",""))}</strong> '
+            f'<a href="{html.escape(rev["url"])}" style="color:#1d4ed8;font-weight:700;font-size:11.5px;">👉 打开本期完整图表日报 ↗</a></div>'
+            + (f'<div style="font-size:11px;color:#64748b;margin-bottom:5px;">{b_tags}</div>' if b_tags else "")
+            + (f'<div style="color:#0f172a;font-weight:600;margin-bottom:5px;">📌 核心定性：{html.escape(rev["lead"])}</div>' if rev.get("lead") else "")
+            + (f'<ul style="margin:0;padding-left:17px;color:#334155;font-size:11.3px;">{bul_li}</ul>' if bul_li else "")
+            + ev_html
+            + '</div>'
+        )
+
+    if wn and wn.get("headline"):
+        rev_cards.append(
+            '<div style="background-color:#faf5ff;border:1px solid #e9d5ff;border-radius:8px;padding:8px 13px;margin-bottom:16px;font-size:11.5px;color:#4c1d95;">'
+            f'<strong>📅 最新周报速览（{html.escape(wn.get("week",""))} · {html.escape(wn.get("range",""))}）：《{html.escape(wn["headline"])}》</strong> — {html.escape(wn.get("summary",""))} '
+            f'｜ <a href="{html.escape(wn["url"])}" style="color:#6d28d9;font-weight:700;">阅读完整周报 ↗</a> '
+            f'｜ <a href="{html.escape(links["weeklyreview"])}" style="color:#6d28d9;font-weight:700;">全球指数每周复盘表 ↗</a>'
+            '</div>'
+        )
+
+    rev_section = (
+        '<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #b45309;font-size:16.8px;color:#0f172a;">'
+        '三、中/美市场每日复盘精华总结 &amp; 周报直达</h2>'
+        + "".join(rev_cards)
+    ) if rev_cards else ""
+
+    return nav_bar + bb_html + inc_html + rev_section
+
+
+def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, wb_bundle, now_cst):
     date_cn = now_cst.strftime("%Y年%m月%d日")
     date_iso = now_cst.strftime("%Y-%m-%d")
     mkt = snap.get("market_summary", {})
@@ -326,7 +972,17 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk
         for i, (n, dt, c, chg) in enumerate(indices)
     ) or '<tr><td colspan="4" style="padding:8px;color:#64748b;">暂未拉取到指数实时快照</td></tr>'
 
-    # High-score buy list (0 base score, 5Y historical PE/PB percentile + absolute PE/PB + Shareholder Yield)
+    def fmt_rank_tag(r):
+        rn = r.get("rank_now")
+        d1w = r.get("rank_delta_1w") or 0
+        if not rn:
+            return ""
+        if d1w > 0:
+            return f' <span style="color:#059669;font-size:10.8px;font-weight:700;">(#{rn} 周↑{d1w})</span>'
+        if d1w < 0:
+            return f' <span style="color:#dc2626;font-size:10.8px;font-weight:700;">(#{rn} 周↓{abs(d1w)})</span>'
+        return f' <span style="color:#64748b;font-size:10.8px;">(#{rn})</span>'
+
     buy_lines = []
     for i, r in enumerate(snap.get("buy_signals", [])[:10], 1):
         pb_txt = f"PB <strong>{r['pb']:.2f}x</strong>" + (f"(5年{r['pb_pct']:.0f}%分位)" if r.get("pb_pct") is not None else "") if r.get("pb") is not None else ""
@@ -336,12 +992,11 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk
         ind = f" — {html.escape(r['industry'])}" if r.get("industry") else ""
         buy_lines.append(
             f'<div style="margin-bottom:5px;">{i}. {slink(r["code"], r["name"] + " (" + r["code"] + ")")} '
-            f'<span style="color:#64748b;font-size:11px;">[{r["market"]}]</span> {fmt_score(r["score"])}<br>'
+            f'<span style="color:#64748b;font-size:11px;">[{r["market"]}]</span> {fmt_score(r["score"])}{fmt_rank_tag(r)}<br>'
             f'<span style="font-size:11.2px;color:#334155;">{metrics}{ind}</span></div>'
         )
     buy_html = "".join(buy_lines) or '<div style="color:#64748b;">今日无达到高分共振门槛的标的</div>'
 
-    # Classic Top / Exit Breakdown Alerts
     exit_lines = []
     for i, r in enumerate(snap.get("sell_alerts", [])[:10], 1):
         tags_html = " ".join(
@@ -352,10 +1007,41 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk
         ind = f" — {html.escape(r['industry'])}" if r.get("industry") else ""
         exit_lines.append(
             f'<div style="margin-bottom:6px;">{i}. {slink(r["code"], r["name"] + " (" + r["code"] + ")")} '
-            f'<span style="color:#64748b;font-size:11px;">[{r["market"]}]</span> {fmt_score(r["score"])} ({fmt_pct(r["chg_1d"])}｜20日{c20})<br>'
+            f'<span style="color:#64748b;font-size:11px;">[{r["market"]}]</span> {fmt_score(r["score"])}{fmt_rank_tag(r)} ({fmt_pct(r["chg_1d"])}｜20日{c20})<br>'
             f'{tags_html}<span style="font-size:11px;color:#64748b;">{ind}</span></div>'
         )
     exit_html = "".join(exit_lines) or '<div style="color:#64748b;">今日无触发经典高位逃顶/破位图形的标的</div>'
+
+    def render_rank_movers(arr, is_riser=True):
+        out = []
+        for i, r in enumerate(arr[:8], 1):
+            d1w = r.get("rank_delta_1w") or 0
+            arrow = f'<span style="color:#059669;font-weight:700;">↑{d1w}名</span>' if is_riser else f'<span style="color:#dc2626;font-weight:700;">↓{abs(d1w)}名</span>'
+            s1w = r.get("score_1w_ago")
+            ds = r.get("score_delta_1w") or 0
+            stxt = f"{s1w:+.0f}→{r['score']:+.0f}分({ds:+.0f})" if s1w is not None else f"{r['score']:+.0f}分"
+            why = html.escape(r.get("change_reason_1w") or "")
+            ind = f" [{html.escape(r['industry'])}]" if r.get("industry") else ""
+            out.append(
+                f'<div style="margin-bottom:5px;">{i}. {slink(r["code"], r["name"] + " (" + r["code"] + ")")} '
+                f'<span style="color:#64748b;font-size:10.8px;">[{r["market"]}]{ind}</span> '
+                f'#{r.get("rank_1w_ago","?")}→<strong>#{r.get("rank_now","?")}</strong> ({arrow})｜{stxt}<br>'
+                f'<span style="font-size:11.1px;color:#475569;">动因：{why}</span></div>'
+            )
+        return "".join(out) or '<div style="color:#64748b;">本周无大幅跨级变动标的</div>'
+
+    risers_html = render_rank_movers(snap.get("rank_risers_1w", []), True)
+    fallers_html = render_rank_movers(snap.get("rank_fallers_1w", []), False)
+    cooled = snap.get("exit_cooled_1w", [])
+    cooled_note = (
+        '<div style="background-color:#f0fdfa;border:1px solid #99f6e4;border-radius:7px;padding:7px 11px;margin-bottom:12px;font-size:11.6px;color:#115e59;">'
+        '<strong>🧊 高位降温·逃顶警报已解除（较 1 周前危险度明显下降）：</strong>'
+        + "；".join(
+            f'{slink(r["code"], r["name"])}（净分 {r.get("score_1w_ago",0):+.0f}→<strong>{r["score"]:+.0f}</strong>，周↑{r.get("rank_delta_1w",0)}名，原警报：{html.escape((r.get("exit_tags_1w") or [""])[0])}）'
+            for r in cooled[:6]
+        )
+        + "</div>"
+    ) if cooled else ""
 
     def render_movers(arr):
         return "".join(
@@ -371,12 +1057,10 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk
         for r in snap.get("volume_surges", [])[:8]
     ) or "今日无显著放量（量比≥1.8x）正股"
 
-    hk_news_html = "".join(
-        f'<li style="margin-bottom:4px;"><span style="color:#64748b;">[{dt}]</span> <a href="{html.escape(lk)}" style="color:#0f766e;text-decoration:none;">{html.escape(tt)}</a></li>'
-        for dt, tt, lk in hk_news
-    ) or '<li>暂未抓取到近 3 日港股回购快讯，请直查 <a href="https://www1.hkexnews.hk/search/titlesearch.xhtml?lang=zh" style="color:#0f766e;">港交所披露易《翌日披露报表》</a>。</li>'
+    wb_html = render_wb_section(wb_bundle)
+    links = wb_bundle["links"]
 
-    # Substack: ONLY show <= 14 days! Fold stale authors into one clean footer line!
+    # Substack: <= 14 days
     recent_subs = sorted([s for s in substacks if s.get("recent")], key=lambda x: x.get("ts", 0), reverse=True)
     stale_subs = [s for s in substacks if not s.get("recent")]
     if recent_subs:
@@ -396,7 +1080,7 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk
         + "</div>"
     ) if stale_subs else ""
 
-    # Active ETFs: Highlight REAL rebalancing diffs first, then top holdings briefly!
+    # Active ETFs
     etf_rows = []
     for i, (tk, fname, mgr, url) in enumerate(ACTIVE_ETFS):
         ed = etf_data.get(tk) or {}
@@ -425,7 +1109,7 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk
             f'<div style="color:#64748b;font-size:11.1px;margin-top:2px;">当前前排持仓：{html.escape(top4_txt)}</div></td></tr>'
         )
 
-    # YouTube: ONLY expand <= 14 days! Fold stale creators!
+    # YouTube: <= 14 days
     recent_yts = sorted([y for y in youtubes if y.get("recent")], key=lambda x: x.get("ts", 0), reverse=True)
     stale_yts = [y for y in youtubes if not y.get("recent")]
     if recent_yts:
@@ -453,21 +1137,21 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk
 <body style="margin:0;padding:0;background-color:#f3f5f8;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB','Microsoft YaHei',Arial,sans-serif;color:#1e293b;line-height:1.6;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#f3f5f8;padding:16px 8px;">
 <tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:820px;background-color:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:840px;background-color:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #e2e8f0;">
 <tr>
 <td style="background-color:#0f172a;padding:22px 26px 18px 26px;color:#ffffff;">
-<div style="font-size:11.2px;letter-spacing:1.3px;color:#94a3b8;margin-bottom:5px;">CLOUD DAILY INVESTMENT BRIEFING V2 · {date_iso}</div>
-<h1 style="margin:0 0 7px 0;font-size:21px;font-weight:700;color:#ffffff;">投资每日简报 · {date_cn}（0基础分 + 5年历史PE/PB分位 + 股东回报 + 高位逃顶预警）</h1>
-<p style="margin:0;font-size:12.4px;color:#cbd5e1;">仅保留近 14 天新更新 · 主动 ETF 真实调仓对比 · 352 股全扫描直达公网 K 线柱状图</p>
-<div style="margin-top:11px;padding-top:9px;border-top:1px solid #334155;font-size:11.8px;color:#94a3b8;">
+<div style="font-size:11.2px;letter-spacing:1.3px;color:#94a3b8;margin-bottom:5px;">CLOUD DAILY INVESTMENT BRIEFING V3 · {date_iso}</div>
+<h1 style="margin:0 0 7px 0;font-size:20.5px;font-weight:700;color:#ffffff;">投资每日简报 · {date_cn}（周排名异动 + 港股5日高占比回购增持 + 中美复盘日报 + ETF调仓）</h1>
+<p style="margin:0;font-size:12.3px;color:#cbd5e1;">0基础分历史PE/PB分位 · 近1周排名飙升/骤降追踪 · 5日回购占成交额精选(≥50万&amp;市值≥7亿) · 一键直达看板</p>
+<div style="margin-top:11px;padding-top:9px;border-top:1px solid #334155;font-size:11.8px;color:#94a3b8;line-height:1.8;">
 刷新时间：{html.escape(snap.get("generated_at", date_iso))} ｜ 已覆盖 <strong>{snap.get("fundamentals_covered", 0)}/{snap.get("equity_count", 0)}</strong> 只正股 5 年历史 PE/PB 分位与股东回报率<br>
-🌐 <a href="{PUBLIC_URL}" style="color:#60a5fa;font-weight:700;">打开 352 股公网交互 K 线柱状图面板</a> ｜ 📖 <a href="{PUBLIC_URL}#rules" style="color:#93c5fd;font-weight:700;">查看 0 基础分公式与 6 大逃顶图形说明</a>
+🌐 <a href="{PUBLIC_URL}" style="color:#60a5fa;font-weight:700;">352股公网K线柱状图面板</a> ｜ 📖 <a href="{PUBLIC_URL}#rules" style="color:#93c5fd;font-weight:700;">评分公式说明</a> ｜ 🔄 <a href="{html.escape(links["corpact"])}" style="color:#34d399;font-weight:700;">港股增持/回购原表</a> ｜ ▤ <a href="{html.escape(links["dailyreview"])}" style="color:#fbbf24;font-weight:700;">每日复盘日报</a> ｜ 📅 <a href="{html.escape(links["weeklyreview"])}" style="color:#c084fc;font-weight:700;">每周复盘&amp;周报</a>
 </div>
 </td>
 </tr>
 <tr><td style="padding:20px 26px;">
 
-<h2 style="margin:0 0 10px 0;padding-bottom:6px;border-bottom:2px solid #1d4ed8;font-size:16.8px;color:#0f172a;">一、350+ 自选股 0 基础分扫描 &amp; 高位逃顶图形警报</h2>
+<h2 style="margin:0 0 10px 0;padding-bottom:6px;border-bottom:2px solid #1d4ed8;font-size:16.8px;color:#0f172a;">一、350+ 自选股 0 基础分扫描 &amp; 近 1 周排名大幅异动跟踪</h2>
 <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.9px;margin-bottom:10px;border:1px solid #e2e8f0;">
 <thead><tr style="background-color:#eff6ff;color:#1e3a8a;text-align:left;">
 <th style="padding:5px 8px;border-bottom:1px solid #cbd5e1;">主要指数</th>
@@ -480,12 +1164,24 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk
 
 <div style="background-color:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:8px 12px;margin-bottom:12px;font-size:11.9px;color:#1e3a8a;">
 <strong>📊 五大市场自选正股广度：</strong>{mkt_line}<br>
-<span style="font-size:11.2px;color:#2563eb;">💡 评分已彻底删除基础分（0 起步，负分=危险，高分=历史低估+高股东回报+吸筹）；点击任意公司名直达公网 K 线图与 M 头颈线/破位标注。</span>
+<span style="font-size:11.2px;color:#2563eb;">💡 新增「近 1 周（5交易日前）全池排名大幅异动」：第一时间捕捉资金偷偷放量埋伏、越跌估值越便宜、或高位危险解除/新触发破位的股票。</span>
 </div>
+
+<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.7px;margin-bottom:10px;border:1px solid #e2e8f0;">
+<thead><tr>
+<th style="padding:6px 8px;background-color:#eff6ff;color:#1e3a8a;border-bottom:1px solid #bfdbfe;text-align:left;width:50%;">🚀 近 1 周排名飙升 Top 8（资金埋伏放量 / 越跌越便宜 / 风险解除）</th>
+<th style="padding:6px 8px;background-color:#fff7ed;color:#9a3412;border-bottom:1px solid #fed7aa;text-align:left;width:50%;">📉 近 1 周排名骤降 Top 8（新触发逃顶破位 / 筹码出货 / 变贵）</th>
+</tr></thead>
+<tbody><tr>
+<td style="padding:7px 8px;vertical-align:top;border-right:1px solid #e2e8f0;">{risers_html}</td>
+<td style="padding:7px 8px;vertical-align:top;">{fallers_html}</td>
+</tr></tbody>
+</table>
+{cooled_note}
 
 <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.8px;margin-bottom:12px;border:1px solid #e2e8f0;">
 <thead><tr>
-<th style="padding:6px 8px;background-color:#ecfdf5;color:#065f46;border-bottom:1px solid #a7f3d0;text-align:left;width:50%;">🎯 高分买点关注（5年历史低PE/PB + 高股东回报 + 吸筹）</th>
+<th style="padding:6px 8px;background-color:#ecfdf5;color:#065f46;border-bottom:1px solid #a7f3d0;text-align:left;width:50%;">🎯 绝对高分买点关注（5年历史低PE/PB + 高股东回报 + 吸筹）</th>
 <th style="padding:6px 8px;background-color:#fef2f2;color:#991b1b;border-bottom:1px solid #fecaca;text-align:left;width:50%;">🚨 高位逃顶 / 跑路图形预警（双顶破位 / 二次破位 / 主力派发）</th>
 </tr></thead>
 <tbody><tr>
@@ -509,23 +1205,23 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk
 <strong>🔥 今日放量异动（量比 ≥ 1.8x）：</strong>{vol_lines}
 </div>
 
-<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #0f766e;font-size:16.8px;color:#0f172a;">二、港股回购近 3 日快讯与披露易直达</h2>
-<ul style="margin:0 0 16px 0;padding-left:18px;font-size:12px;color:#334155;">{hk_news_html}</ul>
+<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #0f766e;font-size:16.8px;color:#0f172a;">二、港股近 5 日高占比回购 &amp; 重要股东增持精选（单日≥50万 &amp; 市值≥7亿港元）</h2>
+{wb_html}
 
-<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #7c3aed;font-size:16.8px;color:#0f172a;">三、Substack 投资人最新文章（仅展示近 14 天新更新）</h2>
+<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #7c3aed;font-size:16.8px;color:#0f172a;">四、Substack 投资人最新文章（仅展示近 14 天新更新）</h2>
 {sub_table}{stale_sub_note}
 
-<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #0369a1;font-size:16.8px;color:#0f172a;">四、10 只主动美股 ETF 真实调仓监控（增减仓优先 + 核心持仓）</h2>
+<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #0369a1;font-size:16.8px;color:#0f172a;">五、10 只主动美股 ETF 真实调仓监控（增减仓优先 + 核心持仓）</h2>
 <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.8px;margin-bottom:16px;border:1px solid #e2e8f0;">
 <tbody>{"".join(etf_rows)}</tbody>
 </table>
 
-<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #dc2626;font-size:16.8px;color:#0f172a;">五、YouTube 关注博主最新视频（仅展示近 14 天新更新）</h2>
+<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #dc2626;font-size:16.8px;color:#0f172a;">六、YouTube 关注博主最新视频（仅展示近 14 天新更新）</h2>
 {yt_table}{stale_yt_note}
 
 </td></tr>
 <tr><td style="background-color:#f8fafc;padding:13px 26px;border-top:1px solid #e2e8f0;font-size:11.2px;color:#64748b;">
-<strong>说明：</strong>本简报由 GitHub Actions 云端自动生成，所有 5 年历史 PE/PB 分位、股东回报率与逃顶图形均基于公开财报与行情实时运算，仅供个人研究参考，不构成投资建议。
+<strong>说明：</strong>本简报由 GitHub Actions 云端全自动零 Token 抓取生成（无需本机开机或手动登录），所有估值分位、周排名变动、港股 5 日占成交额比与复盘日报均源自公开披露与行情实时运算，仅供个人研究参考，不构成投资建议。
 </td></tr>
 </table>
 </td></tr></table>
@@ -566,6 +1262,8 @@ def main() -> int:
         print("ERROR: data/watchlist_latest.json not found.")
         return 1
     snap = json.loads(SNAP_PATH.read_text(encoding="utf-8"))
+    watchlist_codes = {str(r.get("code") or "").strip() for r in snap.get("all_stocks", [])}
+
     prev_etf_snap = {}
     if ETF_SNAP_PATH.exists():
         try:
@@ -579,13 +1277,13 @@ def main() -> int:
 
     with ThreadPoolExecutor(max_workers=12) as ex:
         f_idx = ex.submit(fetch_indices)
-        f_hk = ex.submit(fetch_hk_buyback_news)
+        f_wb = ex.submit(fetch_workbuddy_bundle, watchlist_codes)
         f_subs = [ex.submit(fetch_substack, a, now_ts) for a in SUBSTACK_AUTHORS]
         f_etfs = {tk: ex.submit(fetch_etf_full, tk) for tk, *_ in ACTIVE_ETFS}
         f_yts = [ex.submit(fetch_youtube, c, now_ts) for c in YOUTUBE_CREATORS]
 
         indices = f_idx.result()
-        hk_news = f_hk.result()
+        wb_bundle = f_wb.result()
         substacks = [f.result() for f in f_subs]
         etf_data = {tk: f.result() for tk, f in f_etfs.items()}
         youtubes = [f.result() for f in f_yts]
@@ -603,14 +1301,19 @@ def main() -> int:
         }
     ETF_SNAP_PATH.write_text(json.dumps(new_etf_snap, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
-    html_body = build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, hk_news, now_cst)
+    html_body = build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, wb_bundle, now_cst)
     if "雪球" in html_body or "xueqiu" in html_body.lower():
         html_body = re.sub(r"雪球|xueqiu", "", html_body, flags=re.I)
 
     (DATA_DIR / "latest_email_preview.html").write_text(html_body, encoding="utf-8")
-    print(f"Built cloud email V2 HTML: {len(html_body.encode('utf-8'))/1024:.1f} KB")
+    print(
+        f"Built cloud email V3 HTML: {len(html_body.encode('utf-8'))/1024:.1f} KB "
+        f"| 5d_buybacks={len(wb_bundle.get('buybacks_core', []))} "
+        f"| 5d_increases={len(wb_bundle.get('increases', []))} "
+        f"| cn_rev={bool(wb_bundle.get('cn_review'))} us_rev={bool(wb_bundle.get('us_review'))}"
+    )
 
-    subject = f"投资每日简报 · {now_cst.strftime('%Y年%m月%d日')}（0基础分历史PE/PB分位 + 高位逃顶预警 + ETF调仓）"
+    subject = f"投资每日简报 · {now_cst.strftime('%Y年%m月%d日')}（周排名异动 + 港股5日高占比回购增持 + 中美复盘日报 + ETF调仓）"
     if os.environ.get("DRY_RUN") == "1":
         print("DRY_RUN=1, skipping SMTP send.")
         return 0
