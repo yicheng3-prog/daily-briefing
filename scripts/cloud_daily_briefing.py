@@ -320,22 +320,46 @@ def parse_daily_review_html(raw_html: str) -> dict:
     }
 
 
-def fetch_workbuddy_bundle(watchlist_codes: set) -> dict:
+def norm_corp_name(s: str) -> str:
+    s = (s or "").upper().strip()
+    s = re.sub(r"[-－\s]*(?:W|SW|S|B|Ｂ|H股|A股).*$", "", s)
+    s = re.sub(r"(?:股份有限公司|控股有限公司|集团有限公司|有限公司|股份|集团|控股)$", "", s)
+    return s.strip()
+
+
+def fetch_workbuddy_bundle(all_stocks: list, now_cst: datetime.datetime) -> dict:
     """
     Zero-Token pure-Python HTTP crawler for WorkBuddy dashboard (?sharecode=...).
-    Fetches 5-day HK buyback/increase data + latest CN/US daily review summaries + weekly report link.
+    Fetches:
+      - Full-HK-market 5-day high-%-of-turnover buybacks & insider increases (>=500k HKD/day & mktcap >=700M HKD)
+      - 350+ Watchlist-specific hits in HK_EARN (港股业绩跟踪: 盈喜/盈警/业绩 + 重点点评) & Watchlist 5D buyback/insider radar
+      - Latest CN/US daily review summaries + weekly report link.
     """
+    wl_by_code = {str(r.get("code") or "").strip(): r for r in all_stocks if r.get("code")}
+    wl_by_name = {
+        norm_corp_name(r.get("name") or ""): r
+        for r in all_stocks
+        if len(norm_corp_name(r.get("name") or "")) >= 2
+    }
+
+    def match_wl(hk_code: str, raw_name: str):
+        return wl_by_code.get(hk_code) or wl_by_name.get(norm_corp_name(raw_name))
+
     res = {
         "ok": False,
         "window_5d": "",
         "buybacks_core": [],
         "buybacks_pulse": [],
         "increases": [],
+        "wl_earnings_14d": [],
+        "wl_earnings_recent": [],
+        "wl_corp_extra": [],
         "cn_review": None,
         "us_review": None,
         "weekly_note": None,
         "links": {
             "corpact": wb_view_link("corpact"),
+            "hkearn": wb_view_link("hkearn"),
             "dailyreview": wb_view_link("dailyreview"),
             "weeklyreview": wb_view_link("weeklyreview"),
             "weeklynotes": wb_view_link("weeklynotes"),
@@ -348,10 +372,11 @@ def fetch_workbuddy_bundle(watchlist_codes: set) -> dict:
     )
 
     corp_act = None
+    hk_earn = None
     daily_rev_idx = None
     weekly_notes_idx = None
 
-    # 1. Fetch main static bundle once (sets __wb_rsc cookie and provides merged CORP_ACT incl. HKEX DI!)
+    # 1. Fetch main static bundle once (sets __wb_rsc cookie and provides merged CORP_ACT, HK_EARN, DAILY_REVIEW, WEEKLY_NOTES)
     local_override = os.environ.get("WB_LOCAL_HTML", "").strip()
     try:
         if local_override and os.path.exists(local_override):
@@ -366,6 +391,7 @@ def fetch_workbuddy_bundle(watchlist_codes: set) -> dict:
             return json.loads(zlib.decompress(base64.b64decode(m.group(1))).decode("utf-8"))
 
         corp_act = inflate_blob("CORP_ACT")
+        hk_earn = inflate_blob("HK_EARN")
         daily_rev_idx = inflate_blob("DAILY_REVIEW")
         weekly_notes_idx = inflate_blob("WEEKLY_NOTES")
     except Exception as e:
@@ -377,6 +403,12 @@ def fetch_workbuddy_bundle(watchlist_codes: set) -> dict:
             corp_act = json.loads(http_get(f"{WB_BASE_URL}/hk-corp-action.json?sharecode={WB_SHARECODE}", timeout=20, opener=opener))
         except Exception:
             corp_act = None
+
+    if not hk_earn:
+        try:
+            hk_earn = json.loads(http_get(f"{WB_BASE_URL}/hk-earnings.json?sharecode={WB_SHARECODE}", timeout=20, opener=opener))
+        except Exception:
+            hk_earn = None
 
     try:
         fresh_dr = json.loads(http_get(f"{WB_BASE_URL}/daily-review.json?sharecode={WB_SHARECODE}", timeout=15, opener=opener))
@@ -497,10 +529,12 @@ def fetch_workbuddy_bundle(watchlist_codes: set) -> dict:
             mcap_pct = (hk_5d / (hk_mc * 1e8) * 100.0) if (hk_mc > 0 and hk_5d > 0) else 0.0
 
             clean_name = q.get("name_qt") or re.sub(r"\s*-\s*[HWAＢB]股.*$", "", arr[0].get("name") or code).strip()
+            wl_hit = match_wl(code, clean_name)
             item = {
                 "code": code,
+                "wl_code": wl_hit["code"] if wl_hit else code,
                 "name": clean_name,
-                "in_watchlist": code in watchlist_codes,
+                "in_watchlist": bool(wl_hit),
                 "hk_mc": round(hk_mc, 1),
                 "tot_mc": round(tot_mc, 1),
                 "days": len(valid_days),
@@ -520,10 +554,13 @@ def fetch_workbuddy_bundle(watchlist_codes: set) -> dict:
             if kind == "buyback":
                 if w_pct is not None and w_pct >= 12.0:
                     buybacks_all.append(item)
+                elif wl_hit and tot_5d >= 1_000_000:
+                    res["wl_corp_extra"].append({**item, "kind": "buyback"})
             else:
                 increases_all.append(item)
 
-        # Core worth-watching buybacks: multi-day (>=2 days) OR 5-day buyback >= 200万港元, sorted by 5-day % of turnover
+        # Also capture Watchlist-specific founder/chairman/A+H buybacks or increases not already in main tables
+        shown_top_codes = set()
         core_bb = sorted(
             [x for x in buybacks_all if x["days"] >= 2 or x["tot_5d"] >= 2_000_000],
             key=lambda x: (1 if x["in_watchlist"] and x["w_pct"] >= 20 else 0, x["w_pct"]),
@@ -536,7 +573,6 @@ def fetch_workbuddy_bundle(watchlist_codes: set) -> dict:
             reverse=True,
         )[:6]
 
-        # Rank increases: H-share market increases with valid ratio or large strategic block first
         inc_top = sorted(
             increases_all,
             key=lambda x: (
@@ -547,15 +583,136 @@ def fetch_workbuddy_bundle(watchlist_codes: set) -> dict:
             ),
             reverse=True,
         )[:8]
+        shown_top_codes = {x["code"] for x in (core_bb + inc_top)}
 
-        need_prof_codes = sorted({x["code"] for x in (core_bb + inc_top)})
+        # Add any other watchlist hits from increases_all (e.g. A+H 兆易创新 11.74亿港元增持) or founder DI filings
+        for x in increases_all:
+            if x["in_watchlist"] and x["code"] not in shown_top_codes:
+                res["wl_corp_extra"].append({**x, "kind": "increase"})
+        for (code, kind), arr in by_ck.items():
+            if code in shown_top_codes or any(e["code"] == code and e["kind"] == kind for e in res["wl_corp_extra"]):
+                continue
+            raw_nm = re.sub(r"\s*-\s*[HWAＢB]股.*$", "", arr[0].get("name") or code).strip()
+            wl_hit = match_wl(code, raw_nm)
+            if not wl_hit:
+                continue
+            raw_holders = [
+                h.strip()
+                for r in arr
+                for h in (r.get("holders") or ([r["holder"]] if r.get("holder") else []))
+                if h and h.strip()
+            ]
+            holders = sorted({h for h in raw_holders if not any(pk in h.upper() for pk in PRIME_BROKER_KEYWORDS)})
+            if kind != "buyback" and raw_holders and not holders:
+                continue
+            tot_amt = sum(float(r["amountHkd"]) for r in arr if r.get("amountHkd"))
+            if kind == "buyback" and tot_amt >= 1_500_000:
+                res["wl_corp_extra"].append({
+                    "code": code, "wl_code": wl_hit["code"], "name": wl_hit["name"],
+                    "kind": "buyback", "days": len({(r.get("execDate") or "")[:10] for r in arr}),
+                    "tot_5d": tot_amt, "w_pct": None, "holders": [],
+                })
+            elif kind != "buyback" and (tot_amt >= 500_000 or (holders and any(len(h) <= 6 for h in holders))):
+                res["wl_corp_extra"].append({
+                    "code": code, "wl_code": wl_hit["code"], "name": wl_hit["name"],
+                    "kind": "increase", "days": len({(r.get("execDate") or (r.get("discAt") or "")[:10]) for r in arr}),
+                    "tot_5d": tot_amt, "w_pct": None, "holders": holders,
+                })
+
+        res["wl_corp_extra"].sort(key=lambda x: x.get("tot_5d") or 0, reverse=True)
+        res["wl_corp_extra"] = res["wl_corp_extra"][:8]
+
+        need_prof_codes = sorted({x["code"] for x in (core_bb + inc_top + res["wl_corp_extra"])})
         prof_map = ensure_hk_biz_profiles(need_prof_codes)
-        for x in core_bb + inc_top:
+        for x in core_bb + inc_top + res["wl_corp_extra"]:
             x["biz"] = prof_map.get(x["code"]) or "港交所主板上市公司"
 
         res["buybacks_core"] = core_bb
         res["buybacks_pulse"] = pulse_bb
         res["increases"] = inc_top
+        res["ok"] = True
+
+    # 2B. Process HK_EARN (港股业绩跟踪: 命中 350+ 自选股的业绩/盈喜/盈警公告与重要点评)
+    if hk_earn and hk_earn.get("items"):
+        today_d = now_cst.date()
+        skip_notice_kw = ("致非登记持有人", "致登记股东", "通知信函及回条", "暂停办理股份过户登记", "董事会会议召开日期", "选择公司通讯")
+        seen_earn = set()
+        earn_hits_14d = []
+        earn_hits_45d = []
+        earn_codes_to_prof = set()
+
+        for it in hk_earn["items"]:
+            dt_s = str(it.get("date") or "").strip()[:10]
+            if not dt_s:
+                continue
+            try:
+                age_d = (today_d - datetime.date.fromisoformat(dt_s)).days
+            except Exception:
+                continue
+            if age_d < 0 or age_d > 45:
+                continue
+            code = str(it.get("code") or "").strip()
+            raw_nm = str(it.get("name") or "").strip()
+            wl_hit = match_wl(code, raw_nm if raw_nm != code else "")
+            if not wl_hit:
+                continue
+            summ = clean_html_text(it.get("summary") or it.get("title") or "", 110)
+            if not summ or any(k in summ for k in skip_notice_kw) or "关于本公司附属公司" in summ:
+                continue
+            tp = str(it.get("type") or "业绩").strip()
+            dedup_k = (wl_hit["code"], dt_s, tp)
+            if dedup_k in seen_earn:
+                continue
+            seen_earn.add(dedup_k)
+
+            notice_url = str(it.get("url") or "").strip()
+            if not notice_url or "xueqiu" in notice_url.lower():
+                notice_url = wb_view_link("hkearn")
+
+            # Validate newsHeadline relevance so mismatched company news is excluded
+            nh = it.get("newsHeadline") or {}
+            nh_title = clean_html_text(nh.get("title") or "", 110)
+            nh_url = str(nh.get("url") or "").strip()
+            if "xueqiu" in nh_url.lower():
+                nh_url = ""
+            short_nm = norm_corp_name(wl_hit["name"])[:2]
+            is_good_nh = (
+                bool(nh_title)
+                and nh_title not in summ
+                and not any(k in nh_title for k in ("翌日披露报表", "章程", "通知信函", "股份过户"))
+                and ((short_nm and short_nm in nh_title.upper()) or code in nh_title or code.lstrip("0") in nh_title)
+            )
+            highlight = nh_title if is_good_nh else clean_html_text(it.get("brief") or "", 110)
+            if highlight and highlight.endswith(summ):
+                highlight = ""
+
+            rec_e = {
+                "date": dt_s,
+                "age_days": age_d,
+                "hk_code": code,
+                "wl_code": wl_hit["code"],
+                "name": wl_hit["name"],
+                "market": wl_hit.get("market", "港股"),
+                "industry": wl_hit.get("industry", ""),
+                "type": tp,
+                "summary": summ,
+                "url": notice_url,
+                "highlight": highlight,
+                "highlight_url": nh_url if (is_good_nh and nh_url) else notice_url,
+            }
+            if re.fullmatch(r"\d{5}", code):
+                earn_codes_to_prof.add(code)
+            if age_d <= 14:
+                earn_hits_14d.append(rec_e)
+            else:
+                earn_hits_45d.append(rec_e)
+
+        e_profs = ensure_hk_biz_profiles(sorted(earn_codes_to_prof)) if earn_codes_to_prof else {}
+        for rec_e in earn_hits_14d + earn_hits_45d:
+            rec_e["biz"] = e_profs.get(rec_e["hk_code"]) or (f"[{rec_e['industry']}] 核心跟踪标的" if rec_e["industry"] else "自选核心跟踪标的")
+
+        res["wl_earnings_14d"] = earn_hits_14d[:10]
+        res["wl_earnings_recent"] = earn_hits_45d[:8]
         res["ok"] = True
 
     # 3. Fetch & Summarize Latest CN and US Daily Reviews
@@ -794,11 +951,72 @@ def render_wb_section(wb: dict) -> str:
         '<div style="background-color:#f0fdfa;border:1px solid #99f6e4;border-radius:8px;padding:9px 12px;margin-bottom:12px;font-size:11.8px;color:#134e4a;">'
         '<strong>🔗 外部研究看板一键直达（无需登录，点击直接打开对应视图查明细）：</strong><br>'
         f'<a href="{html.escape(links["corpact"])}" style="display:inline-block;margin:5px 6px 2px 0;padding:3px 9px;background-color:#0f766e;color:#ffffff;text-decoration:none;border-radius:5px;font-weight:700;">🔄 港股增持/回购动态表</a>'
+        f'<a href="{html.escape(links["hkearn"])}" style="display:inline-block;margin:5px 6px 2px 0;padding:3px 9px;background-color:#be123c;color:#ffffff;text-decoration:none;border-radius:5px;font-weight:700;">📢 港股业绩/盈喜盈警跟踪</a>'
         f'<a href="{html.escape(links["dailyreview"])}" style="display:inline-block;margin:5px 6px 2px 0;padding:3px 9px;background-color:#1d4ed8;color:#ffffff;text-decoration:none;border-radius:5px;font-weight:700;">▤ 每日日报（中/美日度复盘）</a>'
         f'<a href="{html.escape(links["weeklyreview"])}" style="display:inline-block;margin:5px 6px 2px 0;padding:3px 9px;background-color:#7c3aed;color:#ffffff;text-decoration:none;border-radius:5px;font-weight:700;">📅 每周复盘（全球指数周表）</a>'
         f'<a href="{html.escape(wn_url)}" style="display:inline-block;margin:5px 0 2px 0;padding:3px 9px;background-color:#b45309;color:#ffffff;text-decoration:none;border-radius:5px;font-weight:700;">📝 最新一期深度周报全文</a>'
         '</div>'
     )
+
+    # Part 0: 350+ Watchlist-Exclusive Radar (HK_EARN 业绩/盈喜/盈警命中 + 自选股专属近5日回购/增持补充)
+    e14 = wb.get("wl_earnings_14d") or []
+    e45 = wb.get("wl_earnings_recent") or []
+    show_e = e14 if e14 else e45
+    wl_extra = wb.get("wl_corp_extra") or []
+    wl_radar_parts = []
+
+    if show_e:
+        hdr_note = (
+            "📢 您的 350+ 自选股近 14 日最新命中【港股业绩 / 盈喜 / 盈警】公告："
+            if e14
+            else "📢 您的 350+ 自选股【港股业绩跟踪】命中（近 14 日财报空窗期无新发；以下为最近一批重要业绩/盈喜盈警及机构点评）："
+        )
+        e_items = []
+        for e in show_e:
+            if e["type"] == "盈喜":
+                t_badge = '<span style="background-color:#dcfce7;color:#166534;padding:1px 5px;border-radius:4px;font-size:10.5px;font-weight:700;">🟢 盈喜</span>'
+            elif e["type"] == "盈警":
+                t_badge = '<span style="background-color:#fee2e2;color:#991b1b;padding:1px 5px;border-radius:4px;font-size:10.5px;font-weight:700;">🔴 盈警</span>'
+            else:
+                t_badge = '<span style="background-color:#e0f2fe;color:#075985;padding:1px 5px;border-radius:4px;font-size:10.5px;font-weight:700;">📊 业绩</span>'
+            hl_html = (
+                f' ｜ 💡 <a href="{html.escape(e["highlight_url"])}" style="color:#b45309;font-weight:600;text-decoration:none;">{html.escape(e["highlight"])}</a>'
+                if e.get("highlight")
+                else ""
+            )
+            e_items.append(
+                f'<div style="margin-bottom:6px;padding-bottom:5px;border-bottom:1px dashed #fde68a;">'
+                f'<span style="color:#64748b;font-size:11px;">[{e["date"]}]</span> {t_badge} '
+                f'{slink(e["wl_code"], e["name"] + " (" + e["wl_code"] + "/HK:" + e["hk_code"] + ")")}：'
+                f'<a href="{html.escape(e["url"])}" style="color:#0f172a;font-weight:600;text-decoration:none;">{html.escape(e["summary"])}</a>'
+                f'{hl_html}'
+                f'<div style="font-size:10.9px;color:#64748b;margin-top:1px;">主营：{html.escape(e["biz"])}</div></div>'
+            )
+        wl_radar_parts.append(f'<div style="font-weight:700;color:#92400e;margin-bottom:6px;">{hdr_note}</div>' + "".join(e_items))
+
+    if wl_extra:
+        ex_items = []
+        for x in wl_extra:
+            act = "回购" if x["kind"] == "buyback" else "增持"
+            amt_s = f"近5日{x['days']}日合计 <strong>{fmt_hkd_amt(x['tot_5d'])}</strong>" if x.get("tot_5d") else "近5日披露权益变动申报"
+            pct_s = f"（占成交 {x['w_pct']:.1f}%）" if x.get("w_pct") else ""
+            h_s = f"［主体：{html.escape('/'.join(x['holders'][:2]))}］" if x.get("holders") else ""
+            ex_items.append(
+                f'{slink(x["wl_code"], x["name"] + "(" + x["wl_code"] + ")")}'
+                f' {act}：{amt_s}{pct_s}{h_s} <span style="color:#64748b;font-size:10.7px;">({html.escape(x["biz"][:42])})</span>'
+            )
+        wl_radar_parts.append(
+            '<div style="margin-top:6px;font-size:11.3px;color:#78350f;">'
+            '<strong>⭐ 自选股池其他近 5 日回购/增持补充（含 A+H 联动及大盘蓝筹）：</strong>'
+            + " ； ".join(ex_items)
+            + '</div>'
+        )
+
+    wl_radar_html = (
+        '<div style="background-color:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:10px 13px;margin-bottom:13px;font-size:11.6px;">'
+        + "".join(wl_radar_parts)
+        + '</div>'
+    ) if wl_radar_parts else ""
 
     # Part A: 5-day HK high-turnover-ratio buybacks
     core_bb = wb.get("buybacks_core") or []
@@ -810,7 +1028,7 @@ def render_wb_section(wb: dict) -> str:
         for idx, b in enumerate(core_bb, 1):
             wl_badge = ' <span style="background-color:#fef3c7;color:#92400e;padding:1px 5px;border-radius:4px;font-size:10.3px;font-weight:700;">⭐自选股</span>' if b["in_watchlist"] else ""
             title_link = (
-                slink(b["code"], f'{b["name"]} ({b["code"]})')
+                slink(b.get("wl_code") or b["code"], f'{b["name"]} ({b["code"]})')
                 if b["in_watchlist"]
                 else f'<a href="{html.escape(b["pdf"])}" style="color:#0f766e;font-weight:700;text-decoration:none;border-bottom:1px dashed #5eead4;">{html.escape(b["name"])} ({b["code"]})</a>'
             )
@@ -871,7 +1089,7 @@ def render_wb_section(wb: dict) -> str:
         for idx, x in enumerate(incs, 1):
             wl_badge = ' <span style="background-color:#fef3c7;color:#92400e;padding:1px 5px;border-radius:4px;font-size:10.3px;font-weight:700;">⭐自选股</span>' if x["in_watchlist"] else ""
             title_link = (
-                slink(x["code"], f'{x["name"]} ({x["code"]})')
+                slink(x.get("wl_code") or x["code"], f'{x["name"]} ({x["code"]})')
                 if x["in_watchlist"]
                 else f'<a href="{html.escape(x["pdf"])}" style="color:#1e40af;font-weight:700;text-decoration:none;border-bottom:1px dashed #93c5fd;">{html.escape(x["name"])} ({x["code"]})</a>'
             )
@@ -951,7 +1169,7 @@ def render_wb_section(wb: dict) -> str:
         + "".join(rev_cards)
     ) if rev_cards else ""
 
-    return nav_bar + bb_html + inc_html + rev_section
+    return nav_bar + wl_radar_html + bb_html + inc_html + rev_section
 
 
 def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, wb_bundle, now_cst):
@@ -1145,7 +1363,7 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, wb
 <p style="margin:0;font-size:12.3px;color:#cbd5e1;">0基础分历史PE/PB分位 · 近1周排名飙升/骤降追踪 · 5日回购占成交额精选(≥50万&amp;市值≥7亿) · 一键直达看板</p>
 <div style="margin-top:11px;padding-top:9px;border-top:1px solid #334155;font-size:11.8px;color:#94a3b8;line-height:1.8;">
 刷新时间：{html.escape(snap.get("generated_at", date_iso))} ｜ 已覆盖 <strong>{snap.get("fundamentals_covered", 0)}/{snap.get("equity_count", 0)}</strong> 只正股 5 年历史 PE/PB 分位与股东回报率<br>
-🌐 <a href="{PUBLIC_URL}" style="color:#60a5fa;font-weight:700;">352股公网K线柱状图面板</a> ｜ 📖 <a href="{PUBLIC_URL}#rules" style="color:#93c5fd;font-weight:700;">评分公式说明</a> ｜ 🔄 <a href="{html.escape(links["corpact"])}" style="color:#34d399;font-weight:700;">港股增持/回购原表</a> ｜ ▤ <a href="{html.escape(links["dailyreview"])}" style="color:#fbbf24;font-weight:700;">每日复盘日报</a> ｜ 📅 <a href="{html.escape(links["weeklyreview"])}" style="color:#c084fc;font-weight:700;">每周复盘&amp;周报</a>
+🌐 <a href="{PUBLIC_URL}" style="color:#60a5fa;font-weight:700;">352股公网K线柱状图面板</a> ｜ 📖 <a href="{PUBLIC_URL}#rules" style="color:#93c5fd;font-weight:700;">评分公式说明</a> ｜ 🔄 <a href="{html.escape(links["corpact"])}" style="color:#34d399;font-weight:700;">港股增持/回购原表</a> ｜ 📢 <a href="{html.escape(links["hkearn"])}" style="color:#fda4af;font-weight:700;">港股业绩跟踪</a> ｜ ▤ <a href="{html.escape(links["dailyreview"])}" style="color:#fbbf24;font-weight:700;">每日复盘日报</a> ｜ 📅 <a href="{html.escape(links["weeklyreview"])}" style="color:#c084fc;font-weight:700;">每周复盘&amp;周报</a>
 </div>
 </td>
 </tr>
@@ -1205,7 +1423,7 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, wb
 <strong>🔥 今日放量异动（量比 ≥ 1.8x）：</strong>{vol_lines}
 </div>
 
-<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #0f766e;font-size:16.8px;color:#0f172a;">二、港股近 5 日高占比回购 &amp; 重要股东增持精选（单日≥50万 &amp; 市值≥7亿港元）</h2>
+<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #0f766e;font-size:16.8px;color:#0f172a;">二、自选股港股业绩/公告命中 &amp; 全港股近 5 日高占比回购增持精选</h2>
 {wb_html}
 
 <h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #7c3aed;font-size:16.8px;color:#0f172a;">四、Substack 投资人最新文章（仅展示近 14 天新更新）</h2>
@@ -1262,7 +1480,7 @@ def main() -> int:
         print("ERROR: data/watchlist_latest.json not found.")
         return 1
     snap = json.loads(SNAP_PATH.read_text(encoding="utf-8"))
-    watchlist_codes = {str(r.get("code") or "").strip() for r in snap.get("all_stocks", [])}
+    all_stocks = snap.get("all_stocks", [])
 
     prev_etf_snap = {}
     if ETF_SNAP_PATH.exists():
@@ -1277,7 +1495,7 @@ def main() -> int:
 
     with ThreadPoolExecutor(max_workers=12) as ex:
         f_idx = ex.submit(fetch_indices)
-        f_wb = ex.submit(fetch_workbuddy_bundle, watchlist_codes)
+        f_wb = ex.submit(fetch_workbuddy_bundle, all_stocks, now_cst)
         f_subs = [ex.submit(fetch_substack, a, now_ts) for a in SUBSTACK_AUTHORS]
         f_etfs = {tk: ex.submit(fetch_etf_full, tk) for tk, *_ in ACTIVE_ETFS}
         f_yts = [ex.submit(fetch_youtube, c, now_ts) for c in YOUTUBE_CREATORS]
