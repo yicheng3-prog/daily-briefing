@@ -101,6 +101,8 @@
       <span class="pill active" data-f="all" onclick="setFilter('all', this)">全部</span>
       <span class="pill" data-f="buy" onclick="setFilter('buy', this)">🎯 买点关注</span>
       <span class="pill" data-f="exit" onclick="setFilter('exit', this)">🚨 高位逃顶/跑路</span>
+      <span class="pill" data-f="riser1w" onclick="setFilter('riser1w', this)">🚀 周排名飙升</span>
+      <span class="pill" data-f="faller1w" onclick="setFilter('faller1w', this)">📉 周排名骤降</span>
       <span class="pill" data-f="sh" onclick="setFilter('sh', this)">💰 高股东回报</span>
       <span class="pill" data-f="surge" onclick="setFilter('surge', this)">🔥 放量</span>
       <span class="pill" data-f="美股" onclick="setFilter('美股', this)">美股</span>
@@ -113,6 +115,8 @@
       <span>排序：</span>
       <select id="sortSelect" onchange="renderList()">
         <option value="score_desc">净评分（高 → 低）</option>
+        <option value="rank1w_desc">🚀 近1周排名飙升优先</option>
+        <option value="rank1w_asc">📉 近1周排名骤降优先</option>
         <option value="score_asc">净评分（低/负分 → 高）</option>
         <option value="sh_desc">股东回报率（高 → 低）</option>
         <option value="pb_asc">PB 5年历史分位（最低优先）</option>
@@ -272,6 +276,8 @@ function renderList() {
   let list = STOCKS.filter(s => {
     if (activeFilter === 'buy' && !(s.signal.includes('买点') || s.signal.includes('偏强'))) return false;
     if (activeFilter === 'exit' && !((s.exit_tags && s.exit_tags.length) || s.signal.includes('逃顶') || s.signal.includes('警惕'))) return false;
+    if (activeFilter === 'riser1w' && !(s.rank_delta_1w >= 15)) return false;
+    if (activeFilter === 'faller1w' && !(s.rank_delta_1w <= -15)) return false;
     if (activeFilter === 'sh' && !(s.shareholder_yield !== null && s.shareholder_yield >= 4.0)) return false;
     if (activeFilter === 'surge' && s.vol_ratio < 1.8) return false;
     if (activeFilter === '美股' && !(s.market === '美股' && s.asset_type === 'EQUITY')) return false;
@@ -284,6 +290,8 @@ function renderList() {
   });
   list.sort((a, b) => {
     if (sortBy === 'score_desc') return b.score - a.score;
+    if (sortBy === 'rank1w_desc') return (b.rank_delta_1w || 0) - (a.rank_delta_1w || 0);
+    if (sortBy === 'rank1w_asc') return (a.rank_delta_1w || 0) - (b.rank_delta_1w || 0);
     if (sortBy === 'score_asc') return a.score - b.score;
     if (sortBy === 'sh_desc') return (b.shareholder_yield ?? -999) - (a.shareholder_yield ?? -999);
     if (sortBy === 'pb_asc') return (a.pb_pct ?? 999) - (b.pb_pct ?? 999);
@@ -299,10 +307,12 @@ function renderList() {
     const sbCls = s.score >= 50 ? 'sb-high' : (s.score >= 15 ? 'sb-mid' : 'sb-neg');
     const act = s.code === selectedCode ? ' active' : '';
     const exitMark = (s.exit_tags && s.exit_tags.length) ? ' 🚨' : '';
+    const rDelta = s.rank_delta_1w ? (s.rank_delta_1w > 0 ? `<span style="color:#16a34a;font-weight:700;">↑${s.rank_delta_1w}</span>` : `<span style="color:#dc2626;font-weight:700;">↓${Math.abs(s.rank_delta_1w)}</span>`) : '';
+    const rTxt = s.rank_now ? `#${s.rank_now}${rDelta ? ' '+rDelta : ''} · ` : '';
     return `<div class="stock-item${act}" onclick="selectStock('${s.code}')">
       <div class="si-left">
         <div class="si-title">${s.name}${exitMark}</div>
-        <div class="si-sub">${s.code} · ${s.market} · ${s.close}</div>
+        <div class="si-sub">${rTxt}${s.code} · ${s.market} · ${s.close}</div>
       </div>
       <div class="si-right">
         <div class="score-badge ${sbCls}">${s.score > 0 ? '+'+s.score : s.score}分</div>
@@ -334,7 +344,10 @@ function renderDetail() {
     `<span style="color:${pctColor(s.chg_5d)}">5日 ${fmtPct(s.chg_5d)}</span> · ` +
     `<span style="color:${pctColor(s.chg_20d)}">20日 ${fmtPct(s.chg_20d)}</span> · ` +
     `<span style="color:${pctColor(s.chg_60d)}">60日 ${fmtPct(s.chg_60d)}</span>`;
-  document.getElementById('shSub').textContent = `最新交易日：${s.last_date} ｜ 52周区间：${s.lo_52w} – ${s.hi_52w}`;
+  const rInfo = s.rank_now
+    ? ` ｜ 全池排名 <strong>#${s.rank_now}/${s.equity_total}</strong>（较1周前 ${s.rank_delta_1w>0?'↑'+s.rank_delta_1w:(s.rank_delta_1w<0?'↓'+Math.abs(s.rank_delta_1w):'持平')}名，净分${s.score_delta_1w>=0?'+':''}${s.score_delta_1w}；较昨日 ${s.rank_delta_1d>0?'↑'+s.rank_delta_1d:(s.rank_delta_1d<0?'↓'+Math.abs(s.rank_delta_1d):'持平')}名）` + (s.change_reason_1w ? ` ｜ 周变动动因：<strong>${s.change_reason_1w}</strong>` : '')
+    : '';
+  document.getElementById('shSub').innerHTML = `最新交易日：${s.last_date} ｜ 52周区间：${s.lo_52w} – ${s.hi_52w}${rInfo}`;
 
   const scoreEl = document.getElementById('shScore');
   scoreEl.textContent = (s.score > 0 ? '+' : '') + s.score;
