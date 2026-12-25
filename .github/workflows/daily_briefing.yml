@@ -44,7 +44,7 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Refresh 350+ Watchlist, Fundamentals & Public Chart HTML
+      - name: Refresh 350+ Watchlist, 1W Ranking Deltas & Public Chart HTML
         if: steps.dedup.outputs.skip != 'true'
         run: python3 scripts/refresh_and_build.py
 
@@ -61,7 +61,7 @@ jobs:
             echo "No chart changes to commit."
           fi
 
-      - name: Generate and Send Daily Briefing Email (with ETF Rebalancing Diff)
+      - name: Generate and Send Daily Briefing Email V3 (1W Rank Deltas + 5D HK Buybacks + Daily Reviews)
         if: steps.dedup.outputs.skip != 'true'
         env:
           SMTP_HOST: ${{ secrets.SMTP_HOST }}
@@ -70,16 +70,21 @@ jobs:
           SMTP_PASS: ${{ secrets.SMTP_PASS }}
           RECIPIENTS: ${{ secrets.RECIPIENTS }}
           PUBLIC_SITE_URL: https://yicheng3-prog.github.io/daily-briefing/chart_report.html
+          WB_BASE_URL: https://stock-52w-high-dashboard-72044.app.workbuddy.host
+          WB_SHARECODE: B427P6J7SH
         run: python3 scripts/cloud_daily_briefing.py
 
-      - name: Record daily sent lock & ETF holdings snapshot
+      - name: Record daily sent lock, ETF snapshot & HK company profile cache
         if: steps.dedup.outputs.skip != 'true'
         run: |
           echo "${{ steps.dedup.outputs.today }}" > data/last_sent_date.txt
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f data/hk_company_profiles.json ]; then
+            git add data/hk_company_profiles.json
+          fi
           git add data/last_sent_date.txt data/etf_holdings_snapshot.json
           if ! git diff --cached --quiet; then
-            git commit -m "chore: save sent lock & ETF holdings snapshot (${{ steps.dedup.outputs.today }})"
+            git commit -m "chore: save sent lock, ETF snapshot & HK profiles (${{ steps.dedup.outputs.today }})"
             git push
           fi
