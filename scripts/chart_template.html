@@ -117,12 +117,14 @@
         <option value="score_desc">净评分（高 → 低）</option>
         <option value="rank1w_desc">🚀 近1周排名飙升优先</option>
         <option value="rank1w_asc">📉 近1周排名骤降优先</option>
+        <option value="dd3m_asc">📉 3个月从高点跌最多（回撤最大）</option>
+        <option value="up3m_desc">📈 3个月从低点涨最多（涨幅最大）</option>
+        <option value="dd1y_asc">📉 1年从高点跌最多（回撤最大）</option>
+        <option value="up1y_desc">📈 1年从低点涨最多（涨幅最大）</option>
         <option value="score_asc">净评分（低/负分 → 高）</option>
         <option value="sh_desc">股东回报率（高 → 低）</option>
         <option value="pb_asc">PB 5年历史分位（最低优先）</option>
         <option value="pe_asc">PE 5年历史分位（最低优先）</option>
-        <option value="chg_desc">今日涨幅（高 → 低）</option>
-        <option value="chg_asc">今日跌幅（深 → 浅）</option>
         <option value="ud_desc">20日涨跌量比（高 → 低）</option>
       </select>
     </div>
@@ -161,6 +163,7 @@
         <div style="display:flex;gap:6px;">
           <button class="pill" id="range60" onclick="setRange(60)">近 60 日</button>
           <button class="pill active" id="range120" onclick="setRange(120)">近 120 日</button>
+          <button class="pill" id="range250" onclick="setRange(250)">近 1 年</button>
         </div>
       </div>
       <div class="legend" id="chartLegend"></div>
@@ -252,6 +255,8 @@ function setRange(d) {
   chartDays = d;
   document.getElementById('range60').classList.toggle('active', d === 60);
   document.getElementById('range120').classList.toggle('active', d === 120);
+  const r250 = document.getElementById('range250');
+  if (r250) r250.classList.toggle('active', d === 250);
   drawChart();
 }
 function setFilter(f, el) {
@@ -296,8 +301,10 @@ function renderList() {
     if (sortBy === 'sh_desc') return (b.shareholder_yield ?? -999) - (a.shareholder_yield ?? -999);
     if (sortBy === 'pb_asc') return (a.pb_pct ?? 999) - (b.pb_pct ?? 999);
     if (sortBy === 'pe_asc') return (a.pe_pct ?? 999) - (b.pe_pct ?? 999);
-    if (sortBy === 'chg_desc') return b.chg_1d - a.chg_1d;
-    if (sortBy === 'chg_asc') return a.chg_1d - b.chg_1d;
+    if (sortBy === 'dd3m_asc') return (a.dd_3m_hi ?? 0) - (b.dd_3m_hi ?? 0);
+    if (sortBy === 'up3m_desc') return (b.up_3m_lo ?? 0) - (a.up_3m_lo ?? 0);
+    if (sortBy === 'dd1y_asc') return (a.dd_1y_hi ?? 0) - (b.dd_1y_hi ?? 0);
+    if (sortBy === 'up1y_desc') return (b.up_1y_lo ?? 0) - (a.up_1y_lo ?? 0);
     if (sortBy === 'ud_desc') return b.ud_vol_ratio - a.ud_vol_ratio;
     return 0;
   });
@@ -309,6 +316,11 @@ function renderList() {
     const exitMark = (s.exit_tags && s.exit_tags.length) ? ' 🚨' : '';
     const rDelta = s.rank_delta_1w ? (s.rank_delta_1w > 0 ? `<span style="color:#16a34a;font-weight:700;">↑${s.rank_delta_1w}</span>` : `<span style="color:#dc2626;font-weight:700;">↓${Math.abs(s.rank_delta_1w)}</span>`) : '';
     const rTxt = s.rank_now ? `#${s.rank_now}${rDelta ? ' '+rDelta : ''} · ` : '';
+    let subMetricVal = s.chg_1d, subMetricLbl = fmtPct(s.chg_1d);
+    if (sortBy === 'dd3m_asc' && s.dd_3m_hi !== undefined) { subMetricVal = s.dd_3m_hi; subMetricLbl = '3M高点 ' + fmtPct(s.dd_3m_hi); }
+    else if (sortBy === 'up3m_desc' && s.up_3m_lo !== undefined) { subMetricVal = s.up_3m_lo; subMetricLbl = '3M低点 ' + fmtPct(s.up_3m_lo); }
+    else if (sortBy === 'dd1y_asc' && s.dd_1y_hi !== undefined) { subMetricVal = s.dd_1y_hi; subMetricLbl = '1Y高点 ' + fmtPct(s.dd_1y_hi); }
+    else if (sortBy === 'up1y_desc' && s.up_1y_lo !== undefined) { subMetricVal = s.up_1y_lo; subMetricLbl = '1Y低点 ' + fmtPct(s.up_1y_lo); }
     return `<div class="stock-item${act}" onclick="selectStock('${s.code}')">
       <div class="si-left">
         <div class="si-title">${s.name}${exitMark}</div>
@@ -316,7 +328,7 @@ function renderList() {
       </div>
       <div class="si-right">
         <div class="score-badge ${sbCls}">${s.score > 0 ? '+'+s.score : s.score}分</div>
-        <div style="font-size:11.8px;font-weight:700;color:${pctColor(s.chg_1d)};">${fmtPct(s.chg_1d)}</div>
+        <div style="font-size:11.3px;font-weight:700;color:${pctColor(subMetricVal)};">${subMetricLbl}</div>
       </div>
     </div>`;
   }).join('');
@@ -369,6 +381,10 @@ function renderDetail() {
     ['总股东回报率', s.shareholder_yield !== null ? (s.shareholder_yield>0?'+':'')+s.shareholder_yield.toFixed(2)+'%' : '—',
       `分红 ${s.div_yield!==null?s.div_yield.toFixed(1)+'%':'—'} / 回购 ${s.buyback_yield!==null?(s.buyback_yield>0?'+':'')+s.buyback_yield.toFixed(1)+'%':'—'}`],
     ['52周价格分位', s.pos_52w.toFixed(1)+'%', `MA20: ${s.ma20} / MA60: ${s.ma60}`],
+    ['3个月高低点回撤/反弹', s.dd_3m_hi !== undefined ? `${fmtPct(s.dd_3m_hi)} / ${fmtPct(s.up_3m_lo)}` : '—',
+      s.hi_3m ? `高 ${s.hi_3m}(${(s.hi_3m_dt||'').slice(5)}) / 低 ${s.lo_3m}(${(s.lo_3m_dt||'').slice(5)})` : '—'],
+    ['1年内高低点回撤/涨幅', s.dd_1y_hi !== undefined ? `${fmtPct(s.dd_1y_hi)} / ${fmtPct(s.up_1y_lo)}` : '—',
+      s.hi_1y ? `高 ${s.hi_1y}(${s.hi_1y_dt||''}) / 低 ${s.lo_1y}(${s.lo_1y_dt||''})` : '—'],
     ['20日涨跌量比 (UD)', s.ud_vol_ratio.toFixed(2)+'x', `大资金吸筹/出货比`],
     ['今日量比 / RSI-14', s.vol_ratio.toFixed(2)+'x', `RSI-14 = ${s.rsi14}`],
   ].map(([k, v, sub]) => `<div class="kpi"><div class="k">${k}</div><div class="v">${v}</div><div class="sub">${sub}</div></div>`).join('');
