@@ -1261,14 +1261,27 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, wb
         + "</div>"
     ) if cooled else ""
 
-    def render_movers(arr):
-        return "".join(
-            f'<div style="margin-bottom:3.5px;">{i}. {slink(r["code"], r["name"] + " (" + r["code"] + ")")} '
-            f'<span style="color:#64748b;font-size:10.8px;">[{r["market"]}]</span> {fmt_pct(r["chg_1d"])} '
-            f'({r["close"]}｜{fmt_score(r["score"])})'
-            f'<span style="color:#64748b;font-size:11px;">{" — "+html.escape(r["industry"]) if r.get("industry") else ""}</span></div>'
-            for i, r in enumerate(arr[:8], 1)
-        ) or '<div style="color:#64748b;">暂无</div>'
+    def render_cycle_extremes(arr, pct_key, ref_price_key, ref_dt_key, is_drop=True, short_dt=True):
+        out = []
+        for i, r in enumerate(arr[:8], 1):
+            pct = r.get(pct_key)
+            ref_p = r.get(ref_price_key)
+            ref_dt = str(r.get(ref_dt_key) or "")
+            if short_dt and len(ref_dt) >= 10:
+                ref_dt = ref_dt[5:]
+            lbl = "高点" if is_drop else "低点"
+            ind = f" — {html.escape(r['industry'])}" if r.get("industry") else ""
+            out.append(
+                f'<div style="margin-bottom:5px;">{i}. {slink(r["code"], r["name"] + " (" + r["code"] + ")")} '
+                f'<span style="color:#64748b;font-size:10.8px;">[{r["market"]}]</span> {fmt_pct(pct)} ｜ {fmt_score(r["score"])}<br>'
+                f'<span style="font-size:11px;color:#475569;">{lbl} {ref_p} ({ref_dt}) → 现价 <strong>{r["close"]}</strong>{ind}</span></div>'
+            )
+        return "".join(out) or '<div style="color:#64748b;">暂无</div>'
+
+    dd_3m_html = render_cycle_extremes(snap.get("drop_from_3m_high", []), "dd_3m_hi", "hi_3m", "hi_3m_dt", is_drop=True, short_dt=True)
+    up_3m_html = render_cycle_extremes(snap.get("rise_from_3m_low", []), "up_3m_lo", "lo_3m", "lo_3m_dt", is_drop=False, short_dt=True)
+    dd_1y_html = render_cycle_extremes(snap.get("drop_from_1y_high", []), "dd_1y_hi", "hi_1y", "hi_1y_dt", is_drop=True, short_dt=False)
+    up_1y_html = render_cycle_extremes(snap.get("rise_from_1y_low", []), "up_1y_lo", "lo_1y", "lo_1y_dt", is_drop=False, short_dt=False)
 
     vol_lines = "；".join(
         f'{slink(r["code"], r["name"])}（{r["market"]}，量比 <strong>{r["vol_ratio"]}x</strong>，{fmt_pct(r["chg_1d"])}，{fmt_score(r["score"])}）'
@@ -1410,12 +1423,23 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, wb
 
 <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.7px;margin-bottom:10px;border:1px solid #e2e8f0;">
 <thead><tr>
-<th style="padding:5px 8px;background-color:#f0fdf4;color:#166534;border-bottom:1px solid #bbf7d0;text-align:left;width:50%;">📈 全自选正股涨幅 Top 8</th>
-<th style="padding:5px 8px;background-color:#fef2f2;color:#991b1b;border-bottom:1px solid #fecaca;text-align:left;width:50%;">📉 全自选正股跌幅 Top 8</th>
+<th style="padding:6px 8px;background-color:#fef2f2;color:#991b1b;border-bottom:1px solid #fecaca;text-align:left;width:50%;">📉 3 个月内从最高点跌最多 Top 8（结合评分辨别错杀 vs 接刀）</th>
+<th style="padding:6px 8px;background-color:#f0fdf4;color:#166534;border-bottom:1px solid #bbf7d0;text-align:left;width:50%;">📈 3 个月内从最低点涨最多 Top 8（结合评分警惕过热止盈）</th>
 </tr></thead>
 <tbody><tr>
-<td style="padding:6px 8px;vertical-align:top;border-right:1px solid #e2e8f0;">{render_movers(snap.get("top_gainers_equities", []))}</td>
-<td style="padding:6px 8px;vertical-align:top;">{render_movers(snap.get("top_losers_equities", []))}</td>
+<td style="padding:7px 8px;vertical-align:top;border-right:1px solid #e2e8f0;">{dd_3m_html}</td>
+<td style="padding:7px 8px;vertical-align:top;">{up_3m_html}</td>
+</tr></tbody>
+</table>
+
+<table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.7px;margin-bottom:10px;border:1px solid #e2e8f0;">
+<thead><tr>
+<th style="padding:6px 8px;background-color:#fff1f2;color:#881337;border-bottom:1px solid #fecdd3;text-align:left;width:50%;">📉 1 年内从最高点跌最多 Top 8（年度深度回撤观察池）</th>
+<th style="padding:6px 8px;background-color:#ecfdf5;color:#065f46;border-bottom:1px solid #a7f3d0;text-align:left;width:50%;">📈 1 年内从最低点涨最多 Top 8（年度主升浪牛股观察池）</th>
+</tr></thead>
+<tbody><tr>
+<td style="padding:7px 8px;vertical-align:top;border-right:1px solid #e2e8f0;">{dd_1y_html}</td>
+<td style="padding:7px 8px;vertical-align:top;">{up_1y_html}</td>
 </tr></tbody>
 </table>
 
