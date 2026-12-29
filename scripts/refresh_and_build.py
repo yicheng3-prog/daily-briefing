@@ -145,9 +145,9 @@ def parse_tx_bars(raw_bars):
 
 def fetch_tx_kline(endpoint: str, symbol: str):
     if endpoint == "fqkline":
-        url = f"https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param={symbol},day,,,260,qfq"
+        url = f"https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get?param={symbol},day,,,280,qfq"
     else:
-        url = f"https://web.ifzq.gtimg.cn/appstock/app/{endpoint}/get?param={symbol},day,,,260,qfq"
+        url = f"https://web.ifzq.gtimg.cn/appstock/app/{endpoint}/get?param={symbol},day,,,280,qfq"
     try:
         j = json.loads(http_get_text(url, timeout=12))
         data = j.get("data") or {}
@@ -189,8 +189,8 @@ def resolve_us_tx_symbol(code: str):
     return cands
 
 
-def fetch_naver_kr(code: str, end_ymd: str):
-    url = f"https://api.finance.naver.com/siseJson.naver?symbol={code}&requestType=1&startTime=20250901&endTime={end_ymd}&timeframe=day"
+def fetch_naver_kr(code: str, start_ymd: str, end_ymd: str):
+    url = f"https://api.finance.naver.com/siseJson.naver?symbol={code}&requestType=1&startTime={start_ymd}&endTime={end_ymd}&timeframe=day"
     try:
         rows = ast.literal_eval(http_get_text(url, timeout=12).strip())
         bars = []
@@ -207,8 +207,8 @@ def fetch_naver_kr(code: str, end_ymd: str):
         return None
 
 
-def fetch_naver_jp(sym: str, end_ymd: str):
-    url = f"https://api.stock.naver.com/chart/foreign/item/{sym}/day?startDateTime=202509010000&endDateTime={end_ymd}0000"
+def fetch_naver_jp(sym: str, start_ymd: str, end_ymd: str):
+    url = f"https://api.stock.naver.com/chart/foreign/item/{sym}/day?startDateTime={start_ymd}0000&endDateTime={end_ymd}0000"
     try:
         rows = json.loads(http_get_text(url, timeout=12))
         bars = []
@@ -432,6 +432,31 @@ def evaluate_snapshot(item: dict, bars: list, fund: dict, price_ratio: float = 1
     lo_52w = min(lows[-250:])
     pos_52w = ((c - lo_52w) / (hi_52w - lo_52w) * 100.0) if hi_52w > lo_52w else 50.0
 
+    # 3个月（91自然日）与 1年（365自然日）区间高低点回撤/涨幅统计
+    try:
+        d_last = datetime.date.fromisoformat(last_dt[:10])
+        cut_3m = (d_last - datetime.timedelta(days=91)).strftime("%Y-%m-%d")
+        cut_1y = (d_last - datetime.timedelta(days=365)).strftime("%Y-%m-%d")
+        bars_3m = [b for b in bars if b[0] >= cut_3m] or bars[-63:]
+        bars_1y = [b for b in bars if b[0] >= cut_1y] or bars[-252:]
+    except Exception:
+        bars_3m = bars[-63:]
+        bars_1y = bars[-252:]
+
+    b_hi_3m = max(bars_3m, key=lambda b: b[2])
+    b_lo_3m = min(bars_3m, key=lambda b: b[3])
+    hi_3m, hi_3m_dt = b_hi_3m[2], b_hi_3m[0]
+    lo_3m, lo_3m_dt = b_lo_3m[3], b_lo_3m[0]
+    dd_3m_hi = ((c / hi_3m - 1.0) * 100.0) if hi_3m > 0 else 0.0
+    up_3m_lo = ((c / lo_3m - 1.0) * 100.0) if lo_3m > 0 else 0.0
+
+    b_hi_1y = max(bars_1y, key=lambda b: b[2])
+    b_lo_1y = min(bars_1y, key=lambda b: b[3])
+    hi_1y, hi_1y_dt = b_hi_1y[2], b_hi_1y[0]
+    lo_1y, lo_1y_dt = b_lo_1y[3], b_lo_1y[0]
+    dd_1y_hi = ((c / hi_1y - 1.0) * 100.0) if hi_1y > 0 else 0.0
+    up_1y_lo = ((c / lo_1y - 1.0) * 100.0) if lo_1y > 0 else 0.0
+
     avg_vol_20 = sum(vols[-21:-1]) / max(1, len(vols[-21:-1])) if n >= 21 else (sum(vols) / max(1, n))
     vol_ratio = (vols[-1] / avg_vol_20) if avg_vol_20 > 0 else 1.0
 
@@ -631,6 +656,14 @@ def evaluate_snapshot(item: dict, bars: list, fund: dict, price_ratio: float = 1
         "pos_52w": round(pos_52w, 1),
         "hi_52w": round(hi_52w, 3),
         "lo_52w": round(lo_52w, 3),
+        "hi_3m": round(hi_3m, 3), "hi_3m_dt": hi_3m_dt,
+        "lo_3m": round(lo_3m, 3), "lo_3m_dt": lo_3m_dt,
+        "dd_3m_hi": round(dd_3m_hi, 2),
+        "up_3m_lo": round(up_3m_lo, 2),
+        "hi_1y": round(hi_1y, 3), "hi_1y_dt": hi_1y_dt,
+        "lo_1y": round(lo_1y, 3), "lo_1y_dt": lo_1y_dt,
+        "dd_1y_hi": round(dd_1y_hi, 2),
+        "up_1y_lo": round(up_1y_lo, 2),
         "ma20": round(ma20, 3),
         "ma60": round(ma60, 3),
         "ma120": round(ma120, 3),
@@ -718,7 +751,7 @@ def compute_with_lookbacks(item: dict, bars: list, fund: dict):
     now["had_exit_1w"] = bool(prev1w and prev1w["exit_tags"])
     now["exit_tags_1w"] = prev1w["exit_tags"] if prev1w else []
     now["change_reason_1w"] = explain_weekly_change(now, prev1w)
-    now["bars"] = [list(b) for b in bars[-120:]]
+    now["bars"] = [list(b) for b in bars[-255:]]
     # Helper sort keys for historical ranking
     now["_sort_1d"] = (prev1d["score"], prev1d["shareholder_yield"] or 0, prev1d["ud_vol_ratio"]) if prev1d else None
     now["_sort_1w"] = (prev1w["score"], prev1w["shareholder_yield"] or 0, prev1w["ud_vol_ratio"]) if prev1w else None
@@ -745,6 +778,7 @@ def main() -> int:
     cst = datetime.timezone(datetime.timedelta(hours=8))
     now_cst = datetime.datetime.now(cst)
     today = now_cst.date()
+    start_ymd = (today - datetime.timedelta(days=390)).strftime("%Y%m%d")
     end_ymd = (today + datetime.timedelta(days=1)).strftime("%Y%m%d")
     stale_cutoff = (today - datetime.timedelta(days=60)).strftime("%Y-%m-%d")
 
@@ -787,9 +821,9 @@ def main() -> int:
                     bars = b
                     break
         elif prov == "naver_kr":
-            bars = fetch_naver_kr(sym, end_ymd)
+            bars = fetch_naver_kr(sym, start_ymd, end_ymd)
         elif prov == "naver_jp":
-            bars = fetch_naver_jp(sym, end_ymd)
+            bars = fetch_naver_jp(sym, start_ymd, end_ymd)
         if not bars:
             return None
         return compute_with_lookbacks(it, bars, fund_cache.get(it["code"]))
@@ -884,6 +918,10 @@ def main() -> int:
         "market_summary": mkt_summary,
         "top_gainers_equities": sorted(eq_light, key=lambda x: x["chg_1d"], reverse=True)[:15],
         "top_losers_equities": sorted(eq_light, key=lambda x: x["chg_1d"])[:15],
+        "drop_from_3m_high": sorted(eq_light, key=lambda x: x["dd_3m_hi"])[:15],
+        "rise_from_3m_low": sorted(eq_light, key=lambda x: x["up_3m_lo"], reverse=True)[:15],
+        "drop_from_1y_high": sorted(eq_light, key=lambda x: x["dd_1y_hi"])[:15],
+        "rise_from_1y_low": sorted(eq_light, key=lambda x: x["up_1y_lo"], reverse=True)[:15],
         "volume_surges": sorted([r for r in eq_light if r["vol_ratio"] >= 1.8], key=lambda x: x["vol_ratio"], reverse=True)[:15],
         "buy_signals": buy_signals,
         "sell_alerts": exit_alerts,
