@@ -392,7 +392,6 @@ def fetch_workbuddy_bundle(all_stocks: list, now_cst: datetime.datetime) -> dict
 
         corp_act = inflate_blob("CORP_ACT")
         hk_earn = inflate_blob("HK_EARN")
-        daily_rev_idx = inflate_blob("DAILY_REVIEW")
         weekly_notes_idx = inflate_blob("WEEKLY_NOTES")
     except Exception as e:
         print(f"WARN: main bundle fetch failed ({e}), trying standalone JSON endpoints...")
@@ -409,13 +408,6 @@ def fetch_workbuddy_bundle(all_stocks: list, now_cst: datetime.datetime) -> dict
             hk_earn = json.loads(http_get(f"{WB_BASE_URL}/hk-earnings.json?sharecode={WB_SHARECODE}", timeout=20, opener=opener))
         except Exception:
             hk_earn = None
-
-    try:
-        fresh_dr = json.loads(http_get(f"{WB_BASE_URL}/daily-review.json?sharecode={WB_SHARECODE}", timeout=15, opener=opener))
-        if fresh_dr and fresh_dr.get("markets"):
-            daily_rev_idx = fresh_dr
-    except Exception:
-        pass
 
     if not weekly_notes_idx:
         try:
@@ -715,29 +707,7 @@ def fetch_workbuddy_bundle(all_stocks: list, now_cst: datetime.datetime) -> dict
         res["wl_earnings_recent"] = earn_hits_45d[:8]
         res["ok"] = True
 
-    # 3. Fetch & Summarize Latest CN and US Daily Reviews
-    if daily_rev_idx and daily_rev_idx.get("markets"):
-        for mk, key_out in [("cn", "cn_review"), ("us", "us_review")]:
-            items = ((daily_rev_idx["markets"].get(mk) or {}).get("items")) or []
-            if not items:
-                continue
-            latest = items[0]
-            rel_file = latest.get("file") or ""
-            if not rel_file:
-                continue
-            file_url = wb_file_link(rel_file)
-            try:
-                raw_dr_html = http_get(file_url, timeout=20, opener=opener)
-                parsed = parse_daily_review_html(raw_dr_html)
-                parsed["date"] = latest.get("date", "")
-                parsed["title"] = re.sub(r"雪球|xueqiu", "", latest.get("headline") or latest.get("title") or "", flags=re.I)
-                parsed["url"] = file_url
-                res[key_out] = parsed
-                res["ok"] = True
-            except Exception as e:
-                print(f"WARN: failed fetching daily review {rel_file}: {e}")
-
-    # 4. Latest Weekly Note metadata + direct link
+    # 3. Latest Weekly Note metadata + direct link
     if weekly_notes_idx and weekly_notes_idx.get("items"):
         w0 = weekly_notes_idx["items"][0]
         w_file = w0.get("file") or ""
@@ -952,7 +922,6 @@ def render_wb_section(wb: dict) -> str:
         '<strong>🔗 外部研究看板一键直达（无需登录，点击直接打开对应视图查明细）：</strong><br>'
         f'<a href="{html.escape(links["corpact"])}" style="display:inline-block;margin:5px 6px 2px 0;padding:3px 9px;background-color:#0f766e;color:#ffffff;text-decoration:none;border-radius:5px;font-weight:700;">🔄 港股增持/回购动态表</a>'
         f'<a href="{html.escape(links["hkearn"])}" style="display:inline-block;margin:5px 6px 2px 0;padding:3px 9px;background-color:#be123c;color:#ffffff;text-decoration:none;border-radius:5px;font-weight:700;">📢 港股业绩/盈喜盈警跟踪</a>'
-        f'<a href="{html.escape(links["dailyreview"])}" style="display:inline-block;margin:5px 6px 2px 0;padding:3px 9px;background-color:#1d4ed8;color:#ffffff;text-decoration:none;border-radius:5px;font-weight:700;">▤ 每日日报（中/美日度复盘）</a>'
         f'<a href="{html.escape(links["weeklyreview"])}" style="display:inline-block;margin:5px 6px 2px 0;padding:3px 9px;background-color:#7c3aed;color:#ffffff;text-decoration:none;border-radius:5px;font-weight:700;">📅 每周复盘（全球指数周表）</a>'
         f'<a href="{html.escape(wn_url)}" style="display:inline-block;margin:5px 0 2px 0;padding:3px 9px;background-color:#b45309;color:#ffffff;text-decoration:none;border-radius:5px;font-weight:700;">📝 最新一期深度周报全文</a>'
         '</div>'
@@ -1128,48 +1097,7 @@ def render_wb_section(wb: dict) -> str:
     else:
         inc_html = ""
 
-    # Part C: Daily Review (CN & US) + Weekly Note Summary Cards
-    rev_cards = []
-    for icon, label, bg, bd, rev in [
-        ("🇨🇳", "中国市场日度复盘（A股 + 港股）", "#fffbeb", "#fde68a", wb.get("cn_review")),
-        ("🇺🇸", "美国市场日度复盘（美股）", "#f8fafc", "#cbd5e1", wb.get("us_review")),
-    ]:
-        if not rev:
-            continue
-        b_tags = " ｜ ".join(html.escape(x) for x in rev.get("badges", [])[:3])
-        bul_li = "".join(f'<li style="margin-bottom:3px;">{html.escape(b)}</li>' for b in rev.get("bullets", []))
-        ev_html = (
-            '<div style="margin-top:5px;padding-top:5px;border-top:1px dashed #cbd5e1;font-size:11.1px;color:#334155;">'
-            '<strong>⚡ 当日关键催化事件：</strong>' + " ； ".join(html.escape(e) for e in rev["events"][:3]) + '</div>'
-        ) if rev.get("events") else ""
-        rev_cards.append(
-            f'<div style="background-color:{bg};border:1px solid {bd};border-radius:8px;padding:10px 13px;margin-bottom:10px;font-size:11.7px;">'
-            f'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">'
-            f'<strong style="font-size:13px;color:#0f172a;">{icon} {label} · {html.escape(rev.get("date",""))}</strong> '
-            f'<a href="{html.escape(rev["url"])}" style="color:#1d4ed8;font-weight:700;font-size:11.5px;">👉 打开本期完整图表日报 ↗</a></div>'
-            + (f'<div style="font-size:11px;color:#64748b;margin-bottom:5px;">{b_tags}</div>' if b_tags else "")
-            + (f'<div style="color:#0f172a;font-weight:600;margin-bottom:5px;">📌 核心定性：{html.escape(rev["lead"])}</div>' if rev.get("lead") else "")
-            + (f'<ul style="margin:0;padding-left:17px;color:#334155;font-size:11.3px;">{bul_li}</ul>' if bul_li else "")
-            + ev_html
-            + '</div>'
-        )
-
-    if wn and wn.get("headline"):
-        rev_cards.append(
-            '<div style="background-color:#faf5ff;border:1px solid #e9d5ff;border-radius:8px;padding:8px 13px;margin-bottom:16px;font-size:11.5px;color:#4c1d95;">'
-            f'<strong>📅 最新周报速览（{html.escape(wn.get("week",""))} · {html.escape(wn.get("range",""))}）：《{html.escape(wn["headline"])}》</strong> — {html.escape(wn.get("summary",""))} '
-            f'｜ <a href="{html.escape(wn["url"])}" style="color:#6d28d9;font-weight:700;">阅读完整周报 ↗</a> '
-            f'｜ <a href="{html.escape(links["weeklyreview"])}" style="color:#6d28d9;font-weight:700;">全球指数每周复盘表 ↗</a>'
-            '</div>'
-        )
-
-    rev_section = (
-        '<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #b45309;font-size:16.8px;color:#0f172a;">'
-        '三、中/美市场每日复盘精华总结 &amp; 周报直达</h2>'
-        + "".join(rev_cards)
-    ) if rev_cards else ""
-
-    return nav_bar + wl_radar_html + bb_html + inc_html + rev_section
+    return nav_bar + wl_radar_html + bb_html + inc_html
 
 
 def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, wb_bundle, now_cst):
@@ -1372,11 +1300,11 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, wb
 <tr>
 <td style="background-color:#0f172a;padding:22px 26px 18px 26px;color:#ffffff;">
 <div style="font-size:11.2px;letter-spacing:1.3px;color:#94a3b8;margin-bottom:5px;">CLOUD DAILY INVESTMENT BRIEFING V3 · {date_iso}</div>
-<h1 style="margin:0 0 7px 0;font-size:20.5px;font-weight:700;color:#ffffff;">投资每日简报 · {date_cn}（周排名异动 + 港股5日高占比回购增持 + 中美复盘日报 + ETF调仓）</h1>
+<h1 style="margin:0 0 7px 0;font-size:20.5px;font-weight:700;color:#ffffff;">投资每日简报 · {date_cn}（周排名异动 + 3月/1年高低点周期 + 港股5日高占比回购增持 + ETF调仓）</h1>
 <p style="margin:0;font-size:12.3px;color:#cbd5e1;">0基础分历史PE/PB分位 · 近1周排名飙升/骤降追踪 · 5日回购占成交额精选(≥50万&amp;市值≥7亿) · 一键直达看板</p>
 <div style="margin-top:11px;padding-top:9px;border-top:1px solid #334155;font-size:11.8px;color:#94a3b8;line-height:1.8;">
 刷新时间：{html.escape(snap.get("generated_at", date_iso))} ｜ 已覆盖 <strong>{snap.get("fundamentals_covered", 0)}/{snap.get("equity_count", 0)}</strong> 只正股 5 年历史 PE/PB 分位与股东回报率<br>
-🌐 <a href="{PUBLIC_URL}" style="color:#60a5fa;font-weight:700;">352股公网K线柱状图面板</a> ｜ 📖 <a href="{PUBLIC_URL}#rules" style="color:#93c5fd;font-weight:700;">评分公式说明</a> ｜ 🔄 <a href="{html.escape(links["corpact"])}" style="color:#34d399;font-weight:700;">港股增持/回购原表</a> ｜ 📢 <a href="{html.escape(links["hkearn"])}" style="color:#fda4af;font-weight:700;">港股业绩跟踪</a> ｜ ▤ <a href="{html.escape(links["dailyreview"])}" style="color:#fbbf24;font-weight:700;">每日复盘日报</a> ｜ 📅 <a href="{html.escape(links["weeklyreview"])}" style="color:#c084fc;font-weight:700;">每周复盘&amp;周报</a>
+🌐 <a href="{PUBLIC_URL}" style="color:#60a5fa;font-weight:700;">352股公网K线柱状图面板</a> ｜ 📖 <a href="{PUBLIC_URL}#rules" style="color:#93c5fd;font-weight:700;">评分公式说明</a> ｜ 🔄 <a href="{html.escape(links["corpact"])}" style="color:#34d399;font-weight:700;">港股增持/回购原表</a> ｜ 📢 <a href="{html.escape(links["hkearn"])}" style="color:#fda4af;font-weight:700;">港股业绩跟踪</a> ｜ 📅 <a href="{html.escape(links["weeklyreview"])}" style="color:#c084fc;font-weight:700;">每周复盘&amp;周报</a>
 </div>
 </td>
 </tr>
@@ -1450,20 +1378,20 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, wb
 <h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #0f766e;font-size:16.8px;color:#0f172a;">二、自选股港股业绩/公告命中 &amp; 全港股近 5 日高占比回购增持精选</h2>
 {wb_html}
 
-<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #7c3aed;font-size:16.8px;color:#0f172a;">四、Substack 投资人最新文章（仅展示近 14 天新更新）</h2>
+<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #7c3aed;font-size:16.8px;color:#0f172a;">三、Substack 投资人最新文章（仅展示近 14 天新更新）</h2>
 {sub_table}{stale_sub_note}
 
-<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #0369a1;font-size:16.8px;color:#0f172a;">五、10 只主动美股 ETF 真实调仓监控（增减仓优先 + 核心持仓）</h2>
+<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #0369a1;font-size:16.8px;color:#0f172a;">四、10 只主动美股 ETF 真实调仓监控（增减仓优先 + 核心持仓）</h2>
 <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.8px;margin-bottom:16px;border:1px solid #e2e8f0;">
 <tbody>{"".join(etf_rows)}</tbody>
 </table>
 
-<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #dc2626;font-size:16.8px;color:#0f172a;">六、YouTube 关注博主最新视频（仅展示近 14 天新更新）</h2>
+<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #dc2626;font-size:16.8px;color:#0f172a;">五、YouTube 关注博主最新视频（仅展示近 14 天新更新）</h2>
 {yt_table}{stale_yt_note}
 
 </td></tr>
 <tr><td style="background-color:#f8fafc;padding:13px 26px;border-top:1px solid #e2e8f0;font-size:11.2px;color:#64748b;">
-<strong>说明：</strong>本简报由 GitHub Actions 云端全自动零 Token 抓取生成（无需本机开机或手动登录），所有估值分位、周排名变动、港股 5 日占成交额比与复盘日报均源自公开披露与行情实时运算，仅供个人研究参考，不构成投资建议。
+<strong>说明：</strong>本简报由 GitHub Actions 云端全自动零 Token 抓取生成（无需本机开机或手动登录），所有估值分位、周排名变动、3月/1年周期高低点回撤与港股 5 日占成交额比均源自公开披露与行情实时运算，仅供个人研究参考，不构成投资建议。
 </td></tr>
 </table>
 </td></tr></table>
@@ -1555,7 +1483,7 @@ def main() -> int:
         f"| cn_rev={bool(wb_bundle.get('cn_review'))} us_rev={bool(wb_bundle.get('us_review'))}"
     )
 
-    subject = f"投资每日简报 · {now_cst.strftime('%Y年%m月%d日')}（周排名异动 + 港股5日高占比回购增持 + 中美复盘日报 + ETF调仓）"
+    subject = f"投资每日简报 · {now_cst.strftime('%Y年%m月%d日')}（周排名异动 + 3月/1年高低点周期 + 港股5日高占比回购增持 + ETF调仓）"
     if os.environ.get("DRY_RUN") == "1":
         print("DRY_RUN=1, skipping SMTP send.")
         return 0
