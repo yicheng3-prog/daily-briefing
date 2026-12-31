@@ -7,7 +7,7 @@
      - 自动匹配腾讯实时港股市值 + 东方财富港股 F10 一句话主营业务介绍（持久化缓存）
      - 自动提取当期《中国市场日度复盘（A+港股）》《美国市场日度复盘》核心结论与要点 + 最新《深度周报》摘要
      - 提供增持/回购、每日日报（含当期全文直链）、每周复盘、深度周报一键直达链接
-  3. Substack & YouTube 严格近 14 天过滤；10 只主动 ETF 每日持仓股数对比抓真实调仓
+  3. Substack & YouTube 严格近 14 天过滤；3 只关注主动 ETF（AGIX、ORR、WAGN）每日持仓股数对比抓真实调仓
   4. 全局严禁包含任何雪球（Xueqiu）内容或链接
 """
 
@@ -101,15 +101,8 @@ SUBSTACK_AUTHORS = [
 
 ACTIVE_ETFS = [
     ("AGIX", "KraneShares AI & Tech", "KraneShares / Etai Friedman", "https://kraneshares.com/"),
-    ("WAGN", "Pabrai Wagons", "Mohnish Pabrai", "https://www.wagonsetf.com/"),
     ("ORR", "Militia Long/Short", "David Orr", "https://militiaetf.com/"),
-    ("COPY", "Tweedy Insider+Value", "Tweedy, Browne", "https://www.tweedyetfs.com/"),
-    ("DFNL", "Davis Select Financial", "Chris Davis", "https://davisetfs.com/"),
-    ("DINT", "Davis Select Intl", "Danton Goei", "https://davisetfs.com/"),
-    ("IVAL", "Alpha Architect Intl Val", "Alpha Architect", "https://funds.alphaarchitect.com/documents/"),
-    ("QMOM", "Alpha Architect US Mom", "Alpha Architect", "https://funds.alphaarchitect.com/documents/"),
-    ("GVAL", "Cambria Global Value", "Meb Faber", "https://www.cambriafunds.com/"),
-    ("ZIG", "The Acquirers Fund", "Tobias Carlisle", "https://acquirersfund.com/"),
+    ("WAGN", "Pabrai Wagons", "Mohnish Pabrai", "https://www.wagonsetf.com/"),
 ]
 
 YOUTUBE_CREATORS = [
@@ -1765,7 +1758,7 @@ def build_email_html(snap, indices, substacks, etf_data, etf_diffs, youtubes, wb
 <h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #7c3aed;font-size:16.8px;color:#0f172a;">三、Substack 投资人最新文章（仅展示近 14 天新更新）</h2>
 {sub_table}{stale_sub_note}
 
-<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #0369a1;font-size:16.8px;color:#0f172a;">四、10 只主动美股 ETF 真实调仓监控（增减仓优先 + 核心持仓）</h2>
+<h2 style="margin:18px 0 9px 0;padding-bottom:6px;border-bottom:2px solid #0369a1;font-size:16.8px;color:#0f172a;">四、主动美股 ETF 真实调仓监控（AGIX · ORR · WAGN）</h2>
 <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;font-size:11.8px;margin-bottom:16px;border:1px solid #e2e8f0;">
 <tbody>{"".join(etf_rows)}</tbody>
 </table>
